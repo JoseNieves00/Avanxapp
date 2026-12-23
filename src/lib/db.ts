@@ -5,14 +5,18 @@ export type SyncTable =
   | 'organizaciones'
   | 'obras'
   | 'obra_etapas'
-  | 'etapa_avances'
   | 'diario_obra_entradas'
   | 'diario_fotos'
   | 'obra_adicionales'
+  | 'obra_compras'
+  | 'obra_incidencias'
+  | 'solicitudes_material'
+  | 'proveedores'
   | 'materiales'
   | 'consumos'
 
-export type OutboxOperation = 'insert' | 'upsert' | 'delete'
+/** `insert` es append-only (ignora duplicados); `update` envía solo los campos cambiados. */
+export type OutboxOperation = 'insert' | 'upsert' | 'update' | 'delete'
 
 export interface OutboxItem {
   id?: number
@@ -77,6 +81,9 @@ export interface ModulosActivos {
   portal_cliente: boolean
   adicionales: boolean
   visor_3d: boolean
+  /** Qué ve el cliente en su portal. Si falta, se muestra. */
+  portal_cantidades?: boolean
+  portal_dinero?: boolean
 }
 
 export interface Obra {
@@ -98,7 +105,8 @@ export interface Obra {
   config_visual?: Record<string, unknown>
   modulos_activos: ModulosActivos
   
-  token_cliente: string
+  /** Heredado de enlaces antiguos; los nuevos los genera el servidor. */
+  token_cliente: string | null
   notas: string
   
   // Trazabilidad de entrega y conformidad del cliente
@@ -161,20 +169,13 @@ export interface Etapa {
   
   porcentaje: number
   estado: 'pendiente' | 'en_progreso' | 'completada'
+  fecha_inicio_estimada?: string | null
+  fecha_fin_estimada?: string | null
   deleted_at: string | null
   client_updated_at: string
 }
 
-export interface EtapaAvance {
-  id: string
-  obra_id: string
-  etapa_id: string
-  porcentaje: number
-  nota: string
-  captured_at: string
-  device_id: string
-  idempotency_key: string
-}
+export type EstadoRevision = 'pendiente' | 'aprobado' | 'devuelto' | 'anulado'
 
 export interface DiarioEntrada {
   id: string
@@ -188,14 +189,16 @@ export interface DiarioEntrada {
   
   nota_tecnica: string
   resumen_cliente_ia?: string | null
-  audio_url?: string | null
-  audio_blob?: Blob | null
-  
   clima?: 'soleado' | 'lluvia' | 'nublado' | 'viento' | null
   personal_activo?: number
   latitud?: number | null
   longitud?: number | null
   
+  /** Los registros anteriores a la revisión no lo traen: cuentan como aprobados. */
+  estado_revision?: EstadoRevision
+  motivo_revision?: string | null
+  autor_nombre?: string | null
+
   captured_at: string
   created_at: string
 }
@@ -224,6 +227,53 @@ export interface ObraAdicional {
   aprobado_at?: string | null
   aprobado_por_nombre?: string | null
   created_at: string
+}
+
+export interface ObraCompra {
+  id: string
+  obra_id: string
+  etapa_id?: string | null
+  registrado_por?: string | null
+  concepto: string
+  categoria: 'material' | 'mano_obra' | 'subcontrato' | 'equipo' | 'otro'
+  proveedor_nombre?: string | null
+  monto_cop: number
+  fecha: string
+  factura_url?: string | null
+  notas?: string | null
+  created_at: string
+}
+
+export interface ObraIncidencia {
+  id: string
+  obra_id: string
+  etapa_id?: string | null
+  titulo: string
+  descripcion?: string | null
+  severidad: 'baja' | 'media' | 'alta'
+  estado: 'abierta' | 'en_progreso' | 'cerrada'
+  responsable_nombre?: string | null
+  fecha_limite?: string | null
+  cerrada_at?: string | null
+  created_at: string
+  updated_at?: string
+}
+
+export interface SolicitudMaterial {
+  id: string
+  obra_id: string
+  etapa_id?: string | null
+  proveedor_id?: string | null
+  solicitante_id?: string | null
+  material_nombre: string
+  cantidad: number
+  unidad: string
+  estado: 'pendiente' | 'aprobada' | 'pedida' | 'en_sitio' | 'rechazada'
+  notas?: string | null
+  aprobado_por?: string | null
+  aprobado_at?: string | null
+  created_at: string
+  updated_at?: string
 }
 
 export interface Material {
@@ -256,10 +306,12 @@ class AvanxDatabase extends Dexie {
   declare organizaciones: EntityTable<Organizacion, 'id'>
   declare obras: EntityTable<Obra, 'id'>
   declare etapas: EntityTable<Etapa, 'id'>
-  declare etapa_avances: EntityTable<EtapaAvance, 'id'>
   declare diario_entradas: EntityTable<DiarioEntrada, 'id'>
   declare diario_fotos: EntityTable<DiarioFoto, 'id'>
   declare adicionales: EntityTable<ObraAdicional, 'id'>
+  declare compras: EntityTable<ObraCompra, 'id'>
+  declare incidencias: EntityTable<ObraIncidencia, 'id'>
+  declare solicitudesMaterial: EntityTable<SolicitudMaterial, 'id'>
   declare proveedores: EntityTable<Proveedor, 'id'>
   declare materiales: EntityTable<Material, 'id'>
   declare consumos: EntityTable<Consumo, 'id'>
@@ -283,6 +335,65 @@ class AvanxDatabase extends Dexie {
       consumos: 'id, obra_id, material_id, fecha',
       outbox: '++id, table, createdAt',
       mediaQueue: '++id, entity, entityId, status, createdAt',
+    })
+
+    this.version(9).stores({
+      planes: 'id, nombre, precio_cop_mes',
+      organizaciones: 'id, slug, estado, plan_id',
+      obras: 'id, organizacion_id, estado, token_cliente, client_updated_at',
+      etapas: 'id, obra_id, orden, tipo_medicion',
+      etapa_avances: 'id, obra_id, etapa_id, captured_at',
+      diario_entradas: 'id, obra_id, etapa_id, tipo, captured_at',
+      diario_fotos: 'id, entrada_id, obra_id, captured_at',
+      adicionales: 'id, obra_id, estado, created_at',
+      compras: 'id, obra_id, etapa_id, fecha',
+      proveedores: 'id, nombre, especialidad, deleted_at',
+      materiales: 'id, nombre, deleted_at, client_updated_at',
+      consumos: 'id, obra_id, material_id, fecha',
+      outbox: '++id, table, createdAt',
+      mediaQueue: '++id, entity, entityId, status, createdAt',
+    })
+
+    this.version(10).stores({
+      planes: 'id, nombre, precio_cop_mes',
+      organizaciones: 'id, slug, estado, plan_id',
+      obras: 'id, organizacion_id, estado, token_cliente, client_updated_at',
+      etapas: 'id, obra_id, orden, tipo_medicion',
+      etapa_avances: 'id, obra_id, etapa_id, captured_at',
+      diario_entradas: 'id, obra_id, etapa_id, tipo, captured_at',
+      diario_fotos: 'id, entrada_id, obra_id, captured_at',
+      adicionales: 'id, obra_id, estado, created_at',
+      compras: 'id, obra_id, etapa_id, fecha',
+      incidencias: 'id, obra_id, estado, fecha_limite',
+      proveedores: 'id, nombre, especialidad, deleted_at',
+      materiales: 'id, nombre, deleted_at, client_updated_at',
+      consumos: 'id, obra_id, material_id, fecha',
+      outbox: '++id, table, createdAt',
+      mediaQueue: '++id, entity, entityId, status, createdAt',
+    })
+
+    this.version(11).stores({
+      planes: 'id, nombre, precio_cop_mes',
+      organizaciones: 'id, slug, estado, plan_id',
+      obras: 'id, organizacion_id, estado, token_cliente, client_updated_at',
+      etapas: 'id, obra_id, orden, tipo_medicion',
+      etapa_avances: 'id, obra_id, etapa_id, captured_at',
+      diario_entradas: 'id, obra_id, etapa_id, tipo, captured_at',
+      diario_fotos: 'id, entrada_id, obra_id, captured_at',
+      adicionales: 'id, obra_id, estado, created_at',
+      compras: 'id, obra_id, etapa_id, fecha',
+      incidencias: 'id, obra_id, estado, fecha_limite',
+      solicitudesMaterial: 'id, obra_id, estado, created_at',
+      proveedores: 'id, nombre, especialidad, deleted_at',
+      materiales: 'id, nombre, deleted_at, client_updated_at',
+      consumos: 'id, obra_id, material_id, fecha',
+      outbox: '++id, table, createdAt',
+      mediaQueue: '++id, entity, entityId, status, createdAt',
+    })
+
+    // v12: se retira `etapa_avances`, que nunca existió en el servidor.
+    this.version(12).stores({ etapa_avances: null }).upgrade(async (tx) => {
+      await tx.table('outbox').where('table').equals('etapa_avances').delete()
     })
   }
 }

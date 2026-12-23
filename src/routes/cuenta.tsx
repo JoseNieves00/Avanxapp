@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import {
   Building2,
@@ -32,7 +32,20 @@ import {
   type EtapaPlantilla,
   type PlantillaPersonalizada,
 } from '@/lib/obras'
-import { isSupabaseConfigured, supabase } from '@/lib/supabase'
+import {
+  actualizarOrganizacionServidor,
+  cargarCuentaEmpresa,
+  eliminarMiembroEquipo,
+  eliminarPlantillaServidor,
+  etiquetaRol,
+  guardarPlantillaServidor,
+  invitarMiembroEquipo,
+  type MiembroEquipo,
+  type RolOrganizacion,
+} from '@/lib/equipo'
+import { usePermisos } from '@/lib/rol'
+import { cerrarSesion, contarPendientes } from '@/lib/sesion'
+import { isSupabaseConfigured } from '@/lib/supabase'
 
 export const Route = createFileRoute('/cuenta')({
   component: CuentaPage,
@@ -48,26 +61,29 @@ export interface Colaborador {
   id: string
   nombre: string
   email: string
-  rol: 'Administrador' | 'Ingeniero Residente' | 'Director de Proyecto' | 'Maestro General'
+  rol: string
 }
 
-export function CuentaPage() {
-  // Simulación de rol del usuario actual autenticado (por defecto Administrador/Dueño de la Empresa)
-  const [rolUsuarioActual, setRolUsuarioActual] = useState<'Administrador' | 'Ingeniero Residente'>(() => {
-    return (localStorage.getItem('avanx_usuario_rol_activo') as any) || 'Administrador'
-  })
+function CuentaPage() {
+  const [orgId, setOrgId] = useState<string | null>(null)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  const permisos = usePermisos()
+  const [rolServidor, setRolActual] = useState<RolOrganizacion | null>(null)
+  const rolActual = rolServidor ?? permisos.rol
+  const [cargandoCuenta, setCargandoCuenta] = useState(isSupabaseConfigured)
+  const [errorCuenta, setErrorCuenta] = useState<string | null>(null)
 
-  const esAdmin = rolUsuarioActual === 'Administrador'
+  const esAdmin = rolActual === 'org_admin'
 
-  // Datos de la empresa (persistidos localmente y sincronizables)
+  // Datos de la empresa
   const [razonSocial, setRazonSocial] = useState(() => {
-    return localStorage.getItem('avanx_empresa_nombre') || 'Mi Empresa de Construcción'
+    return localStorage.getItem('avanx_empresa_nombre') || ''
   })
   const [nit, setNit] = useState(() => {
-    return localStorage.getItem('avanx_empresa_nit') || '901.000.000-1'
+    return localStorage.getItem('avanx_empresa_nit') || ''
   })
   const [telefono, setTelefono] = useState(() => {
-    return localStorage.getItem('avanx_empresa_tel') || '300 123 4567'
+    return localStorage.getItem('avanx_empresa_tel') || ''
   })
   const [especialidad, setEspecialidad] = useState<EspecialidadEmpresa>(() => {
     return (localStorage.getItem('avanx_empresa_esp') as EspecialidadEmpresa) || 'remodelacion'
@@ -130,8 +146,9 @@ export function CuentaPage() {
   const [descNuevaPlantilla, setDescNuevaPlantilla] = useState('')
   const [tipoNuevaPlantilla, setTipoNuevaPlantilla] = useState<'remodelacion' | 'obra_nueva'>('remodelacion')
 
-  // Miembros de equipo
+  // Miembros de equipo (reales desde servidor cuando Supabase está activo)
   const [equipo, setEquipo] = useState<Colaborador[]>(() => {
+    if (isSupabaseConfigured) return []
     const guardado = localStorage.getItem('avanx_empresa_equipo')
     if (guardado) {
       try {
@@ -140,32 +157,54 @@ export function CuentaPage() {
         // fallback
       }
     }
-    return [
-      {
-        id: 'admin-1',
-        nombre: 'Tú (Gerente General)',
-        email: 'gerencia@empresa.com',
-        rol: 'Administrador',
-      },
-      {
-        id: '1',
-        nombre: 'Ing. Carlos Mendoza',
-        email: 'carlos.mendoza@empresa.com',
-        rol: 'Ingeniero Residente',
-      },
-      {
-        id: '2',
-        nombre: 'Arq. Laura Rivas',
-        email: 'laura.rivas@empresa.com',
-        rol: 'Director de Proyecto',
-      },
-    ]
+    return []
   })
-
+  const [miembrosServidor, setMiembrosServidor] = useState<MiembroEquipo[]>([])
   const [nuevoNombre, setNuevoNombre] = useState('')
   const [nuevoEmail, setNuevoEmail] = useState('')
-  const [nuevoRol, setNuevoRol] = useState<Colaborador['rol']>('Ingeniero Residente')
+  const [nuevoRolServidor, setNuevoRolServidor] = useState<RolOrganizacion>('ingeniero')
+  const [invitando, setInvitando] = useState(false)
+  const [claveTemporalCreada, setClaveTemporalCreada] = useState<{
+    nombre: string
+    identifier: string
+    password: string
+  } | null>(null)
   const [guardadoExitoso, setGuardadoExitoso] = useState(false)
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return
+    let activo = true
+    async function cargar() {
+      try {
+        const data = await cargarCuentaEmpresa()
+        if (!activo) return
+        if (data) {
+          setOrgId(data.organizacion.id)
+          setCurrentUserId(data.userId)
+          setRolActual(data.rolActual)
+          setRazonSocial(data.organizacion.nombre)
+          if (data.organizacion.nit_rut) setNit(data.organizacion.nit_rut)
+          if (data.organizacion.color_primario) setColorMarca(data.organizacion.color_primario)
+          if (data.organizacion.logo_url) setLogoEmpresa(data.organizacion.logo_url)
+          setMiembrosServidor(data.miembros)
+          if (data.plantillas.length > 0) {
+            setPlantillas(data.plantillas)
+            localStorage.setItem('avanx_empresa_plantillas', JSON.stringify(data.plantillas))
+          }
+        }
+      } catch (err) {
+        if (activo) {
+          setErrorCuenta(err instanceof Error ? err.message : 'No se pudo cargar tu empresa.')
+        }
+      } finally {
+        if (activo) setCargandoCuenta(false)
+      }
+    }
+    void cargar()
+    return () => {
+      activo = false
+    }
+  }, [])
 
   // Manejador del logo
   function handleLogoSubido(e: React.ChangeEvent<HTMLInputElement>) {
@@ -183,11 +222,27 @@ export function CuentaPage() {
   }
 
   // Guardar configuración completa
-  function handleGuardarConfiguracion() {
+  async function handleGuardarConfiguracion() {
     if (!esAdmin) {
       alert('Solo el Administrador tiene permisos para modificar la configuración corporativa.')
       return
     }
+    setErrorCuenta(null)
+
+    if (isSupabaseConfigured && orgId) {
+      try {
+        await actualizarOrganizacionServidor(orgId, {
+          nombre: razonSocial.trim(),
+          nit_rut: nit.trim() || undefined,
+          color_primario: colorMarca,
+          logo_url: logoEmpresa || undefined,
+        })
+      } catch (err) {
+        setErrorCuenta(err instanceof Error ? err.message : 'No se pudo guardar en el servidor.')
+        return
+      }
+    }
+
     localStorage.setItem('avanx_empresa_nombre', razonSocial)
     localStorage.setItem('avanx_empresa_nit', nit)
     localStorage.setItem('avanx_empresa_tel', telefono)
@@ -202,6 +257,10 @@ export function CuentaPage() {
     setTimeout(() => setGuardadoExitoso(false), 2500)
   }
 
+  function avisarErrorPlantilla() {
+    setErrorCuenta('La plantilla se guardó en este teléfono, pero no en el servidor. Intenta de nuevo con señal.')
+  }
+
   // Abrir visor / editor de plantilla al hacer clic
   function abrirVisorPlantilla(p: PlantillaPersonalizada) {
     setPlantillaDetalle(p)
@@ -211,25 +270,24 @@ export function CuentaPage() {
   }
 
   // Guardar cambios dentro del modal de la plantilla
-  function handleGuardarEdicionPlantilla() {
+  async function handleGuardarEdicionPlantilla() {
     if (!plantillaDetalle) return
-    const actualizadas = plantillas.map((p) => {
-      if (p.id === plantillaDetalle.id) {
-        return {
-          ...p,
-          nombre: nombrePlantillaEdit.trim() || p.nombre,
-          descripcion: descPlantillaEdit.trim(),
-          etapas: editandoFases,
-        }
-      }
-      return p
-    })
+    const editada: PlantillaPersonalizada = {
+      ...plantillaDetalle,
+      nombre: nombrePlantillaEdit.trim() || plantillaDetalle.nombre,
+      descripcion: descPlantillaEdit.trim(),
+      etapas: editandoFases,
+    }
+    const actualizadas = plantillas.map((p) => (p.id === plantillaDetalle.id ? editada : p))
     setPlantillas(actualizadas)
     localStorage.setItem('avanx_empresa_plantillas', JSON.stringify(actualizadas))
+    if (isSupabaseConfigured && orgId && esAdmin) {
+      await guardarPlantillaServidor(orgId, editada).catch(avisarErrorPlantilla)
+    }
     setPlantillaDetalle(null)
   }
 
-  function handleCrearPlantilla() {
+  async function handleCrearPlantilla() {
     if (!nombreNuevaPlantilla.trim()) return
     const baseEtapas =
       tipoNuevaPlantilla === 'remodelacion'
@@ -251,28 +309,64 @@ export function CuentaPage() {
     const actualizadas = [...plantillas, nueva]
     setPlantillas(actualizadas)
     localStorage.setItem('avanx_empresa_plantillas', JSON.stringify(actualizadas))
+    if (isSupabaseConfigured && orgId && esAdmin) {
+      await guardarPlantillaServidor(orgId, nueva).catch(avisarErrorPlantilla)
+    }
     setNombreNuevaPlantilla('')
     setDescNuevaPlantilla('')
     setCreandoPlantilla(false)
   }
 
-  function handleEliminarPlantilla(id: string) {
+  async function handleEliminarPlantilla(id: string) {
     const actualizadas = plantillas.filter((p) => p.id !== id)
     setPlantillas(actualizadas)
     localStorage.setItem('avanx_empresa_plantillas', JSON.stringify(actualizadas))
+    if (isSupabaseConfigured && orgId && esAdmin) {
+      await eliminarPlantillaServidor(id).catch(avisarErrorPlantilla)
+    }
   }
 
-  function handleAgregarMiembro() {
+  async function handleAgregarMiembro() {
     if (!esAdmin) {
       alert('Solo el Administrador puede agregar miembros y gestionar roles.')
       return
     }
     if (!nuevoNombre.trim() || !nuevoEmail.trim()) return
+    setErrorCuenta(null)
+
+    if (isSupabaseConfigured && orgId) {
+      setInvitando(true)
+      try {
+        const res = await invitarMiembroEquipo({
+          organizacionId: orgId,
+          nombre: nuevoNombre.trim(),
+          identifier: nuevoEmail.trim(),
+          rol: nuevoRolServidor,
+        })
+        setMiembrosServidor((prev) => [...prev.filter((m) => m.id !== res.miembro.id), res.miembro])
+        if (res.temp_password) {
+          setClaveTemporalCreada({
+            nombre: res.miembro.nombre_completo,
+            identifier: nuevoEmail.trim(),
+            password: res.temp_password,
+          })
+        }
+        setNuevoNombre('')
+        setNuevoEmail('')
+      } catch (err) {
+        setErrorCuenta(err instanceof Error ? err.message : 'No se pudo invitar al colaborador.')
+      } finally {
+        setInvitando(false)
+      }
+      return
+    }
+
+    const rolLocal = etiquetaRol(nuevoRolServidor)
     const nuevo: Colaborador = {
       id: crypto.randomUUID(),
       nombre: nuevoNombre.trim(),
       email: nuevoEmail.trim(),
-      rol: nuevoRol,
+      rol: rolLocal,
     }
     const nuevoEquipo = [...equipo, nuevo]
     setEquipo(nuevoEquipo)
@@ -281,9 +375,19 @@ export function CuentaPage() {
     setNuevoEmail('')
   }
 
-  function handleEliminarMiembro(id: string) {
+  async function handleEliminarMiembro(id: string) {
     if (!esAdmin) {
       alert('Solo el Administrador puede eliminar miembros.')
+      return
+    }
+    if (isSupabaseConfigured && orgId) {
+      setErrorCuenta(null)
+      try {
+        await eliminarMiembroEquipo(orgId, id)
+        setMiembrosServidor((prev) => prev.filter((m) => m.id !== id))
+      } catch (err) {
+        setErrorCuenta(err instanceof Error ? err.message : 'No se pudo eliminar al miembro.')
+      }
       return
     }
     const nuevoEquipo = equipo.filter((m) => m.id !== id)
@@ -292,10 +396,29 @@ export function CuentaPage() {
   }
 
   async function handleCerrarSesion() {
-    if (isSupabaseConfigured) {
-      await supabase.auth.signOut()
+    const pendientes = await contarPendientes()
+    if (
+      pendientes > 0 &&
+      !confirm(`Hay ${pendientes} cambio(s) sin enviar y se van a perder. ¿Salir de todas formas?`)
+    ) {
+      return
     }
+    await cerrarSesion()
     window.location.href = '/login'
+  }
+
+  if (rolActual === 'campo' || rolActual === 'cliente') {
+    return (
+      <Card className="grid gap-3">
+        <CardTitle className="text-base text-navy">Mi cuenta</CardTitle>
+        <CardDescription>
+          Rol: {etiquetaRol(rolActual)}. La empresa y el equipo los configura el administrador.
+        </CardDescription>
+        <Button variant="outline" onClick={handleCerrarSesion}>
+          <LogOut className="size-4" /> Salir de la cuenta
+        </Button>
+      </Card>
+    )
   }
 
   return (
@@ -304,15 +427,15 @@ export function CuentaPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-extrabold tracking-wider text-orange uppercase">
+            <span className="text-xs font-extrabold tracking-wider text-orange uppercase">
               Centro de Control Corporativo
             </span>
             <Badge
               variant={esAdmin ? 'blue' : 'gray'}
-              className="text-[10px] font-bold"
+              className="text-xs font-bold"
             >
               {esAdmin ? <ShieldCheck className="size-3 mr-1 inline" /> : <Lock className="size-3 mr-1 inline" />}
-              Sesión: {rolUsuarioActual}
+              Rol: {etiquetaRol(rolActual)}
             </Badge>
           </div>
           <h1 className="text-2xl font-black tracking-tight text-navy">
@@ -321,40 +444,11 @@ export function CuentaPage() {
           <p className="text-xs text-gray-500">
             {esAdmin
               ? 'Control total sobre marca blanca, permisos de equipo y plantillas de trabajo.'
-              : 'Modo lectura: Solo los administradores pueden alterar credenciales o el equipo.'}
+              : 'Modo lectura: Solo los administradores pueden alterar la configuración o el equipo.'}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Selector de rol para verificar RBAC */}
-          <div className="hidden sm:flex items-center gap-1.5 rounded-sm border border-gray-200 bg-white p-1 text-[11px]">
-            <span className="text-gray-400 font-bold px-1">Probar Rol:</span>
-            <button
-              type="button"
-              onClick={() => {
-                setRolUsuarioActual('Administrador')
-                localStorage.setItem('avanx_usuario_rol_activo', 'Administrador')
-              }}
-              className={`rounded-xs px-2 py-0.5 font-bold ${
-                esAdmin ? 'bg-navy text-white' : 'text-gray-600 hover:bg-gray-100'
-              }`}
-            >
-              Admin
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setRolUsuarioActual('Ingeniero Residente')
-                localStorage.setItem('avanx_usuario_rol_activo', 'Ingeniero Residente')
-              }}
-              className={`rounded-xs px-2 py-0.5 font-bold ${
-                !esAdmin ? 'bg-orange text-white' : 'text-gray-600 hover:bg-gray-100'
-              }`}
-            >
-              Residente
-            </button>
-          </div>
-
           {esAdmin && (
             <Button
               onClick={handleGuardarConfiguracion}
@@ -366,6 +460,12 @@ export function CuentaPage() {
           )}
         </div>
       </div>
+
+      {errorCuenta && (
+        <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+          {errorCuenta}
+        </div>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2">
         {/* TARJETA 1: IDENTIDAD Y ESPECIALIDAD */}
@@ -453,7 +553,7 @@ export function CuentaPage() {
                     <Icon className="size-3.5 text-orange" />
                     {label}
                   </div>
-                  <span className="mt-1 text-[10px] text-gray-500 leading-tight">{desc}</span>
+                  <span className="mt-1 text-xs text-gray-500 leading-tight">{desc}</span>
                 </button>
               ))}
             </div>
@@ -504,12 +604,12 @@ export function CuentaPage() {
                       setLogoEmpresa('')
                       localStorage.removeItem('avanx_empresa_logo')
                     }}
-                    className="ml-2 text-[11px] text-red-600 hover:underline"
+                    className="ml-2 text-xs text-red-600 hover:underline"
                   >
                     Eliminar
                   </button>
                 )}
-                <p className="mt-1 text-[10px] text-gray-500">
+                <p className="mt-1 text-xs text-gray-500">
                   Formato horizontal o cuadrado con fondo transparente o blanco.
                 </p>
               </div>
@@ -520,7 +620,7 @@ export function CuentaPage() {
           <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 p-2.5">
             <div>
               <p className="text-xs font-bold text-navy">Mostrar Nombre junto al Logo</p>
-              <p className="text-[10px] text-gray-500">
+              <p className="text-xs text-gray-500">
                 Si tu logo ya incluye el texto de tu empresa, puedes apagar esto para que solo se vea el logo.
               </p>
             </div>
@@ -564,7 +664,7 @@ export function CuentaPage() {
 
           {/* Vista Previa de la cabecera del portal cliente */}
           <div className="rounded-lg border border-gray-200 bg-gray-50 p-3.5">
-            <span className="text-[10px] font-bold text-gray-400 uppercase">
+            <span className="text-xs font-bold text-gray-400 uppercase">
               Vista Previa en el Portal del Cliente:
             </span>
             <div
@@ -580,7 +680,7 @@ export function CuentaPage() {
                     <span className="font-extrabold">{razonSocial || 'Tu Empresa'}</span>
                   )}
                 </div>
-                <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold">● Portal en Vivo</span>
+                <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs font-semibold">● Portal en Vivo</span>
               </div>
               <p className="mt-2 text-sm font-bold">Avance de tu Proyecto: 65%</p>
             </div>
@@ -666,11 +766,11 @@ export function CuentaPage() {
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-orange">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-orange">
                     {p.tipo.replace('_', ' ')}
                   </span>
                   <div className="flex items-center gap-1">
-                    <span className="text-gray-400 group-hover:text-navy text-[11px] font-bold flex items-center gap-1">
+                    <span className="text-gray-400 group-hover:text-navy text-xs font-bold flex items-center gap-1">
                       <Eye className="size-3" /> Ver / Editar
                     </span>
                     {esAdmin && (
@@ -691,21 +791,21 @@ export function CuentaPage() {
                 <h4 className="mt-1 font-bold text-navy text-sm group-hover:text-orange transition-colors">
                   {p.nombre}
                 </h4>
-                <p className="mt-1 text-[11px] text-gray-500 leading-tight">
+                <p className="mt-1 text-xs text-gray-500 leading-tight">
                   {p.descripcion || 'Sin descripción'}
                 </p>
               </div>
 
-              <div className="mt-3 border-t border-gray-100 pt-2 text-[10px] text-gray-500">
+              <div className="mt-3 border-t border-gray-100 pt-2 text-xs text-gray-500">
                 <span className="font-bold text-navy">{p.etapas.length} fases configuradas</span>
                 <div className="mt-1 flex flex-wrap gap-1">
                   {p.etapas.slice(0, 3).map((fase, i) => (
-                    <span key={i} className="rounded-xs bg-gray-100 px-1 py-0.5 text-[9px] text-gray-600 truncate max-w-28">
+                    <span key={i} className="rounded-xs bg-gray-100 px-1 py-0.5 text-xs text-gray-600 truncate max-w-28">
                       {fase.nombre}
                     </span>
                   ))}
                   {p.etapas.length > 3 && (
-                    <span className="rounded-xs bg-gray-100 px-1 py-0.5 text-[9px] text-gray-600">
+                    <span className="rounded-xs bg-gray-100 px-1 py-0.5 text-xs text-gray-600">
                       +{p.etapas.length - 3} más
                     </span>
                   )}
@@ -734,40 +834,116 @@ export function CuentaPage() {
 
         {/* Lista de Miembros */}
         <div className="mt-3 divide-y divide-gray-100">
-          {equipo.map((m) => (
-            <div key={m.id} className="flex items-center justify-between py-2.5">
-              <div className="flex items-center gap-3">
-                <div className="grid size-8 place-items-center rounded-full bg-navy/5 text-navy font-bold text-xs">
-                  {m.nombre.slice(0, 2).toUpperCase()}
+          {cargandoCuenta ? (
+            <p className="py-4 text-center text-xs text-gray-400">Cargando equipo...</p>
+          ) : isSupabaseConfigured && orgId ? (
+            miembrosServidor.map((m) => (
+              <div key={m.id} className="flex items-center justify-between py-2.5">
+                <div className="flex items-center gap-3">
+                  <div className="grid size-8 place-items-center rounded-full bg-navy/5 text-navy font-bold text-xs">
+                    {m.nombre_completo.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-navy">
+                      {m.nombre_completo}
+                      {m.user_id === currentUserId ? ' (Tú)' : ''}
+                    </p>
+                    <p className="text-xs text-gray-500">{m.telefono || m.email}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-xs font-bold text-navy">{m.nombre}</p>
-                  <p className="text-[11px] text-gray-500">{m.email}</p>
-                </div>
-              </div>
 
-              <div className="flex items-center gap-2">
-                <Badge
-                  variant={m.rol === 'Administrador' ? 'blue' : 'gray'}
-                  className="text-[10px] font-bold"
-                >
-                  {m.rol}
-                </Badge>
-
-                {esAdmin && m.id !== 'admin-1' && (
-                  <button
-                    type="button"
-                    onClick={() => handleEliminarMiembro(m.id)}
-                    className="p-1 text-gray-400 hover:text-red-500 transition-colors"
-                    title="Eliminar del equipo"
+                <div className="flex items-center gap-2">
+                  <Badge
+                    variant={m.rol === 'org_admin' ? 'blue' : 'gray'}
+                    className="text-xs font-bold"
                   >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                )}
+                    {etiquetaRol(m.rol)}
+                  </Badge>
+
+                  {esAdmin && m.user_id !== currentUserId && (
+                    <button
+                      type="button"
+                      onClick={() => handleEliminarMiembro(m.id)}
+                      className="p-1 text-gray-400 hover:text-red-500 transition-colors"
+                      title="Eliminar del equipo"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            ))
+          ) : (
+            equipo.map((m) => (
+              <div key={m.id} className="flex items-center justify-between py-2.5">
+                <div className="flex items-center gap-3">
+                  <div className="grid size-8 place-items-center rounded-full bg-navy/5 text-navy font-bold text-xs">
+                    {m.nombre.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-navy">{m.nombre}</p>
+                    <p className="text-xs text-gray-500">{m.email}</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Badge
+                    variant={m.rol === 'Administrador' ? 'blue' : 'gray'}
+                    className="text-xs font-bold"
+                  >
+                    {m.rol}
+                  </Badge>
+
+                  {esAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => handleEliminarMiembro(m.id)}
+                      className="p-1 text-gray-400 hover:text-red-500 transition-colors"
+                      title="Eliminar del equipo"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
         </div>
+
+        {claveTemporalCreada && (
+          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+            <p className="font-bold">
+              Acceso creado para {claveTemporalCreada.nombre} ({claveTemporalCreada.identifier})
+            </p>
+            <p className="mt-1">
+              Contraseña temporal (se pedirá cambiarla al entrar):{' '}
+              <code className="rounded bg-white px-1.5 py-0.5 font-mono font-bold text-navy">
+                {claveTemporalCreada.password}
+              </code>
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => {
+                  const msg = `Hola ${claveTemporalCreada.nombre}, ya tienes acceso a Avanxapp.\n\nUsuario: ${claveTemporalCreada.identifier}\nClave temporal: ${claveTemporalCreada.password}\n\nIngresa en: ${window.location.origin}/login`
+                  window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank')
+                }}
+              >
+                Enviar por WhatsApp
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setClaveTemporalCreada(null)}
+              >
+                Cerrar
+              </Button>
+            </div>
+          </div>
+        )}
 
         {/* Agregar Miembro - Solo visible para Administrador */}
         {esAdmin ? (
@@ -779,26 +955,27 @@ export function CuentaPage() {
               className="h-8 flex-1 text-xs bg-white"
             />
             <Input
-              placeholder="correo@ejemplo.com"
+              placeholder="Teléfono (300...) o correo"
               value={nuevoEmail}
               onChange={(e) => setNuevoEmail(e.target.value)}
               className="h-8 flex-1 text-xs bg-white"
             />
             <select
-              value={nuevoRol}
-              onChange={(e) => setNuevoRol(e.target.value as Colaborador['rol'])}
+              value={nuevoRolServidor}
+              onChange={(e) => setNuevoRolServidor(e.target.value as RolOrganizacion)}
               className="h-8 rounded-sm border border-gray-300 bg-white text-xs px-2 font-semibold"
             >
-              <option value="Ingeniero Residente">Ingeniero Residente</option>
-              <option value="Director de Proyecto">Director de Proyecto</option>
-              <option value="Maestro General">Maestro General</option>
-              <option value="Administrador">Administrador</option>
+              <option value="campo">Empleado de campo (solo reporta)</option>
+              <option value="ingeniero">Ingeniero / Residente</option>
+              <option value="org_admin">Administrador</option>
+              <option value="auditor">Auditor (solo lectura)</option>
             </select>
             <Button
               onClick={handleAgregarMiembro}
+              disabled={invitando}
               className="h-8 gap-1 bg-navy px-3 text-xs text-white hover:bg-navy-hover"
             >
-              <Plus className="size-3.5" /> Asignar Rol
+              <Plus className="size-3.5" /> {invitando ? 'Invitando...' : 'Invitar al equipo'}
             </Button>
           </div>
         ) : (
@@ -857,7 +1034,7 @@ export function CuentaPage() {
               <label className="text-xs font-bold text-navy">
                 Fases Configuradas ({editandoFases.length})
               </label>
-              <span className="text-[11px] font-bold text-orange">
+              <span className="text-xs font-bold text-orange">
                 Peso Total: {editandoFases.reduce((s, f) => s + (Number(f.peso) || 0), 0)}%
               </span>
             </div>
@@ -891,7 +1068,7 @@ export function CuentaPage() {
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-2 text-[11px]">
+                  <div className="flex items-center gap-2 text-xs">
                     <span className="text-gray-500 font-medium">Meta:</span>
                     <Input
                       type="number"
@@ -902,7 +1079,7 @@ export function CuentaPage() {
                           prev.map((f, i) => (i === idx ? { ...f, cantidad_total: cant } : f)),
                         )
                       }}
-                      className="h-6 w-16 text-[11px] bg-white px-1.5"
+                      className="h-6 w-16 text-xs bg-white px-1.5"
                     />
                     <select
                       value={fase.unidad_medida || 'm2'}
@@ -912,7 +1089,7 @@ export function CuentaPage() {
                           prev.map((f, i) => (i === idx ? { ...f, unidad_medida: und } : f)),
                         )
                       }}
-                      className="h-6 rounded-xs border border-gray-300 bg-white text-[10px] px-1 font-bold"
+                      className="h-6 rounded-xs border border-gray-300 bg-white text-xs px-1 font-bold"
                     >
                       <option value="m2">m²</option>
                       <option value="m3">m³</option>
@@ -933,14 +1110,14 @@ export function CuentaPage() {
                           prev.map((f, i) => (i === idx ? { ...f, peso } : f)),
                         )
                       }}
-                      className="h-6 w-14 text-[11px] bg-white px-1.5 font-bold text-navy"
+                      className="h-6 w-14 text-xs bg-white px-1.5 font-bold text-navy"
                     />
                     <span className="text-navy font-bold">%</span>
                   </div>
 
                   {/* Suministros predeterminados de la fase */}
                   {fase.materiales && fase.materiales.length > 0 && (
-                    <div className="mt-1 border-t border-gray-200 pt-1.5 text-[10px] text-gray-600">
+                    <div className="mt-1 border-t border-gray-200 pt-1.5 text-xs text-gray-600">
                       <span className="font-bold text-navy">Suministros asociados: </span>
                       {fase.materiales.map((m, mi) => (
                         <span key={mi} className="mr-1.5 inline-block rounded-xs bg-white px-1 border border-gray-200">

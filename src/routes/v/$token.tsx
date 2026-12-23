@@ -1,558 +1,441 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
-import { useLiveQuery } from 'dexie-react-hooks'
-import {
-  Award,
-  Box,
-  Building2,
-  Calendar,
-  Check,
-  CheckCircle2,
-  Clock,
-  Layers,
-  ShieldCheck,
-  Sparkles,
-} from 'lucide-react'
+import { Building2, CheckCircle2 } from 'lucide-react'
 import { Logo } from '@/components/logo'
+import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardDescription, CardTitle } from '@/components/ui/card'
+import { Card, CardTitle } from '@/components/ui/card'
 import { Field, Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
-import { VisualViewer } from '@/components/viewer/visual-viewer'
-import { db } from '@/lib/db'
-import { calcularAvance, formatearFecha, formatearPresupuestoCOP } from '@/lib/obras'
+import {
+  calcularAvance,
+  fechaEntregaAjustada,
+  formatearDia,
+  formatearFecha,
+  formatearPresupuestoCOP,
+} from '@/lib/obras'
+import {
+  aceptarConformidadPortal,
+  fetchOwnerView,
+  responderAdicionalPortal,
+  type PortalAdicional,
+  type PortalViewData,
+} from '@/lib/portal'
+import { isSupabaseConfigured } from '@/lib/supabase'
+
+const VisualViewer = lazy(() =>
+  import('@/components/viewer/visual-viewer').then((m) => ({ default: m.VisualViewer })),
+)
 
 export const Route = createFileRoute('/v/$token')({
   component: VistaDuenoPage,
 })
 
+function Aviso({ titulo, texto, children }: { titulo: string; texto: string; children?: React.ReactNode }) {
+  return (
+    <div className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center px-4 py-8 text-center">
+      <Building2 className="mx-auto size-12 text-gray-300" />
+      <h1 className="mt-3 text-lg font-bold text-navy">{titulo}</h1>
+      <p className="mt-1 text-sm text-gray-500">{texto}</p>
+      {children}
+    </div>
+  )
+}
+
 function VistaDuenoPage() {
   const { token } = Route.useParams()
+  const [datos, setDatos] = useState<PortalViewData | null | undefined>(undefined)
+  const [error, setError] = useState<string | null>(null)
 
-  // Configuración de marca blanca de la empresa desde localStorage
-  const [empresaNombre, setEmpresaNombre] = useState('Constructora / Estudio')
-  const [empresaLogo, setEmpresaLogo] = useState('')
-  const [empresaColor, setEmpresaColor] = useState('#0B2D5B')
-  const [mostrarNombreJuntoALogo, setMostrarNombreJuntoALogo] = useState(true)
-
-  // Estado del formulario de conformidad
-  const [nombreConformidad, setNombreConformidad] = useState('')
-  const [notasConformidad, setNotasConformidad] = useState('')
-  const [guardandoConformidad, setGuardandoConformidad] = useState(false)
-  const [mostrarFormularioCierre, setMostrarFormularioCierre] = useState(false)
+  const cargar = useCallback(async () => {
+    if (!isSupabaseConfigured) return
+    setError(null)
+    try {
+      setDatos(await fetchOwnerView(token))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo cargar el proyecto.')
+    }
+  }, [token])
 
   useEffect(() => {
-    const nom = localStorage.getItem('avanx_empresa_nombre')
-    if (nom) setEmpresaNombre(nom)
-    const logo = localStorage.getItem('avanx_empresa_logo')
-    if (logo) setEmpresaLogo(logo)
-    const col = localStorage.getItem('avanx_empresa_color')
-    if (col) setEmpresaColor(col)
-    const verNom = localStorage.getItem('avanx_empresa_mostrar_nombre_logo')
-    if (verNom !== null) setMostrarNombreJuntoALogo(verNom === 'true')
-  }, [])
+    void cargar()
+  }, [cargar])
 
-  const obra = useLiveQuery(
-    () => db.obras.where('token_cliente').equals(token).first(),
-    [token],
-  )
-
-  const etapas = useLiveQuery(
-    async () => {
-      if (!obra?.id) return []
-      return (await db.etapas.where('obra_id').equals(obra.id).toArray())
-        .filter((e) => !e.deleted_at)
-        .sort((a, b) => a.orden - b.orden)
-    },
-    [obra?.id],
-  )
-
-  const reportes = useLiveQuery(
-    async () => {
-      if (!obra?.id) return []
-      return (await db.diario_entradas.where('obra_id').equals(obra.id).toArray()).sort((a, b) =>
-        b.captured_at.localeCompare(a.captured_at),
-      )
-    },
-    [obra?.id],
-  )
-
-  const adicionales = useLiveQuery(
-    async () => {
-      if (!obra?.id) return []
-      return (await db.adicionales.where('obra_id').equals(obra.id).toArray()).sort((a, b) =>
-        b.created_at.localeCompare(a.created_at),
-      )
-    },
-    [obra?.id],
-  )
-
-  const adicionalesPendientes = useMemo(() => {
-    return (adicionales ?? []).filter((a) => a.estado === 'pendiente')
-  }, [adicionales])
-
-  async function handleResponderAdicional(id: string, decision: 'aprobado' | 'rechazado') {
-    const ahora = new Date().toISOString()
-    await db.adicionales.update(id, {
-      estado: decision,
-      aprobado_at: ahora,
-      aprobado_por_nombre: obra?.cliente_nombre || 'Cliente',
-    })
+  if (!isSupabaseConfigured) {
+    return <Aviso titulo="Portal no disponible" texto="Esta instalación aún no está conectada a un servidor." />
   }
-
-  const avance = useMemo(() => calcularAvance(etapas ?? []), [etapas])
-
-  async function handleAceptarConformidad() {
-    if (!obra || !nombreConformidad.trim()) return
-    setGuardandoConformidad(true)
-    const ahora = new Date().toISOString()
-
-    try {
-      await db.obras.update(obra.id, {
-        estado: 'entregada',
-        entregado_a_conformidad: true,
-        entregado_cliente_nombre: nombreConformidad.trim(),
-        entregado_at: ahora,
-        entregado_notas: notasConformidad.trim() || undefined,
-        client_updated_at: ahora,
-      })
-      setMostrarFormularioCierre(false)
-    } finally {
-      setGuardandoConformidad(false)
-    }
-  }
-
-  if (obra === undefined) {
+  if (error) {
     return (
-      <div className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center px-4 py-8 text-center">
-        <div className="mx-auto size-8 animate-spin rounded-full border-4 border-orange border-t-transparent" />
-        <p className="mt-3 text-sm text-gray-500">Cargando el estado de tu proyecto...</p>
-      </div>
+      <Aviso titulo="No se pudo abrir" texto={`${error} Revisa tu conexión.`}>
+        <Button className="mx-auto mt-4" onClick={() => void cargar()}>
+          Reintentar
+        </Button>
+      </Aviso>
     )
   }
+  if (datos === undefined) return <Aviso titulo="Cargando tu proyecto…" texto="Un momento." />
+  if (datos === null) return <Aviso titulo="Proyecto no encontrado" texto="El enlace ya no es válido. Pide uno nuevo." />
 
-  if (obra === null) {
-    return (
-      <div className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center px-4 py-8 text-center">
-        <Building2 className="mx-auto size-12 text-gray-300" />
-        <h1 className="mt-3 text-lg font-bold text-navy">Proyecto no encontrado</h1>
-        <p className="mt-1 text-xs text-gray-500">
-          El enlace puede haber expirado o aún no se ha sincronizado en este dispositivo.
-        </p>
-      </div>
-    )
-  }
+  return <Portal token={token} datos={datos} onCambio={setDatos} />
+}
 
-  const ultimoResumen = reportes?.find((r) => r.resumen_cliente_ia)?.resumen_cliente_ia
-  const yaEntregado = obra.entregado_a_conformidad
+function Portal({
+  token,
+  datos,
+  onCambio,
+}: {
+  token: string
+  datos: PortalViewData
+  onCambio: (datos: PortalViewData) => void
+}) {
+  const { empresa, obra, etapas, reportes, adicionales, fotos, presupuesto } = datos
+  const avance = calcularAvance(etapas as Parameters<typeof calcularAvance>[0])
+  const pendientes = adicionales.filter((a) => a.estado === 'pendiente')
+  const respondidos = adicionales.filter((a) => a.estado !== 'pendiente')
+  const aprobados = adicionales.filter((a) => a.estado === 'aprobado')
+  const diasExtra = aprobados.reduce((s, a) => s + (Number(a.tiempo_adicional_dias) || 0), 0)
+  const entrega = fechaEntregaAjustada(obra.fecha_fin_estimada, adicionales)
+  const total = (presupuesto ?? 0) + aprobados.reduce((s, a) => s + (Number(a.costo_adicional) || 0), 0)
+  const nombreFase = new Map(etapas.map((e) => [e.id, e.nombre]))
+  const faseDeReporte = new Map(reportes.map((r) => [r.id, r.etapa_id ? nombreFase.get(r.etapa_id) : undefined]))
+  const siguiente =
+    etapas.find((e) => e.porcentaje > 0 && e.porcentaje < 100) ?? etapas.find((e) => e.porcentaje === 0)
 
   return (
-    <div className="min-h-dvh bg-slate-50 antialiased pb-12">
-      {/* Barra Superior con Marca Blanca Dinámica */}
-      <header className="sticky top-0 z-20 border-b border-gray-200 bg-white/95 px-4 py-3 shadow-2xs backdrop-blur-md">
-        <div className="mx-auto flex max-w-3xl items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            {empresaLogo ? (
-              <img
-                src={empresaLogo}
-                alt={empresaNombre}
-                className="h-8 max-w-36 object-contain"
-              />
-            ) : null}
-
-            {(!empresaLogo || mostrarNombreJuntoALogo) && (
-              <span className="font-extrabold text-sm sm:text-base text-navy tracking-tight truncate max-w-56">
-                {empresaNombre}
-              </span>
-            )}
+    <div className="min-h-dvh bg-slate-50 pb-12 antialiased">
+      <header className="sticky top-0 z-20 border-b border-gray-200 bg-white px-4 py-3">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {empresa.logo_url && <img src={empresa.logo_url} alt="" className="h-8 max-w-36 object-contain" />}
+            <span className="truncate text-sm font-extrabold text-navy">{empresa.nombre}</span>
           </div>
-
-          <Badge
-            variant={yaEntregado ? 'blue' : 'green'}
-            className={`font-bold text-[11px] px-2.5 py-0.5 shadow-2xs ${
-              yaEntregado ? 'bg-navy text-white' : 'bg-emerald-600 text-white'
-            }`}
-          >
-            {yaEntregado ? '✓ Proyecto Entregado' : '● Avance en Vivo'}
+          <Badge variant={obra.entregado_a_conformidad ? 'blue' : 'green'}>
+            {obra.entregado_a_conformidad ? 'Entregado' : obra.estado === 'pausada' ? 'En pausa' : 'En curso'}
           </Badge>
         </div>
       </header>
 
-      <div className="mx-auto w-full max-w-3xl px-4 pt-6 space-y-4">
-        {/* Saludo y Nombre del Proyecto */}
-        <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-soft">
-          <div className="flex items-center gap-2">
-            <span
-              className="text-[11px] font-extrabold tracking-wider uppercase px-2 py-0.5 rounded-xs"
-              style={{ backgroundColor: `${empresaColor}15`, color: empresaColor }}
-            >
-              {obra.tipo_proyecto.replace('_', ' ')}
-            </span>
-            <span className="text-xs text-gray-400">·</span>
-            <span className="text-xs font-semibold text-gray-500">
-              Propietario: {obra.cliente_nombre || 'Cliente'}
-            </span>
-          </div>
-
-          <h1 className="mt-1 text-2xl sm:text-3xl font-black tracking-tight text-navy">
-            {obra.nombre}
-          </h1>
-
-          {obra.direccion && (
-            <p className="mt-1 text-xs text-gray-500">
-              Ubicación: {obra.direccion}
-            </p>
-          )}
+      <main className="mx-auto w-full max-w-3xl space-y-4 px-4 pt-4">
+        <div>
+          <h1 className="text-2xl font-black tracking-tight text-navy">{obra.nombre}</h1>
+          {obra.direccion && <p className="text-sm text-gray-500">{obra.direccion}</p>}
         </div>
 
-        {/* NOTIFICACIÓN DESTACADA DE TRABAJOS ADICIONALES POR CONFIRMAR */}
-        {adicionalesPendientes.length > 0 && (
-          <div className="rounded-xl border-2 border-orange bg-orange/5 p-4 shadow-soft">
-            <div className="flex items-center gap-2">
-              <span className="flex size-2 rounded-full bg-orange animate-ping" />
-              <h3 className="font-extrabold text-navy text-sm sm:text-base">
-                Tienes {adicionalesPendientes.length} trabajo(s) adicional(es) pendiente(s) por autorizar
-              </h3>
-            </div>
-            <p className="mt-1 text-xs text-gray-600">
-              El equipo técnico registró estas solicitudes adicionales para tu proyecto. Revisa el valor y autoriza o rechaza:
-            </p>
-
-            <div className="mt-3 space-y-2.5">
-              {adicionalesPendientes.map((a) => (
-                <div key={a.id} className="rounded-lg border border-orange/20 bg-white p-3 shadow-2xs">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <h4 className="font-bold text-navy text-sm">{a.titulo}</h4>
-                      {a.descripcion && <p className="text-xs text-gray-500 mt-0.5">{a.descripcion}</p>}
-                    </div>
-                    <div className="text-right">
-                      <span className="text-sm font-black text-orange">
-                        {formatearPresupuestoCOP(a.costo_adicional).formateado}
-                      </span>
-                      {a.tiempo_adicional_dias > 0 && (
-                        <p className="text-[10px] text-gray-400">+{a.tiempo_adicional_dias} días estimados</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex justify-end gap-2 border-t border-gray-100 pt-2">
-                    <Button
-                      variant="outline"
-                      className="h-8 px-3 text-xs text-gray-600 hover:text-red-600 hover:border-red-200"
-                      onClick={() => handleResponderAdicional(a.id, 'rechazado')}
-                    >
-                      Rechazar
-                    </Button>
-                    <Button
-                      className="h-8 px-3 text-xs bg-emerald-600 text-white hover:bg-emerald-700 font-bold"
-                      onClick={() => handleResponderAdicional(a.id, 'aprobado')}
-                    >
-                      <Check className="size-3.5 mr-1" /> Autorizar Trabajo
-                    </Button>
-                  </div>
-                </div>
+        {fotos.length > 0 && (
+          <Card>
+            <CardTitle className="text-base text-navy">Fotos recientes</CardTitle>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {fotos.slice(0, 6).map((f) => (
+                <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="block">
+                  <img src={f.url} alt="Foto de la obra" className="h-32 w-full rounded-md border object-cover" />
+                  <span className="mt-1 block text-xs text-gray-500">
+                    {formatearDia(f.captured_at)}
+                    {faseDeReporte.get(f.entrada_id) ? ` · ${faseDeReporte.get(f.entrada_id)}` : ''}
+                  </span>
+                </a>
               ))}
-            </div>
-          </div>
-        )}
-
-        {/* HISTORIAL DE ADICIONALES YA GESTIONADOS */}
-        {adicionales && adicionales.some((a) => a.estado !== 'pendiente') && (
-          <Card className="shadow-soft">
-            <CardTitle className="text-sm font-bold text-navy">
-              Historial de Trabajos Adicionales
-            </CardTitle>
-            <div className="mt-2 divide-y divide-gray-100 text-xs">
-              {adicionales
-                .filter((a) => a.estado !== 'pendiente')
-                .map((a) => (
-                  <div key={a.id} className="py-2 flex items-center justify-between">
-                    <div>
-                      <p className="font-bold text-navy">{a.titulo}</p>
-                      <p className="text-[10px] text-gray-400">
-                        {a.estado === 'aprobado' ? '✓ Autorizado' : 'Rechazado'} el{' '}
-                        {a.aprobado_at ? new Date(a.aprobado_at).toLocaleDateString('es-CO') : ''}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <span
-                        className={`font-bold ${
-                          a.estado === 'aprobado' ? 'text-emerald-700' : 'text-gray-400 line-through'
-                        }`}
-                      >
-                        {formatearPresupuestoCOP(a.costo_adicional).formateado}
-                      </span>
-                    </div>
-                  </div>
-                ))}
             </div>
           </Card>
         )}
-        {yaEntregado && (
-          <div className="rounded-xl border-2 border-emerald-500 bg-emerald-50/70 p-4 shadow-soft">
-            <div className="flex items-start gap-3">
-              <div className="grid size-10 shrink-0 place-items-center rounded-full bg-emerald-600 text-white">
-                <Award className="size-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
-                  Acta Digital de Cierre & Conformidad
+
+        <Card className="space-y-3">
+          <div>
+            <h2 className="text-xs font-bold tracking-wide text-gray-500 uppercase">Lo que se hizo</h2>
+            <p className="text-sm text-gray-800">{reportes[0]?.texto || 'Todavía no hay reportes publicados.'}</p>
+          </div>
+          <div>
+            <h2 className="text-xs font-bold tracking-wide text-gray-500 uppercase">Lo que sigue</h2>
+            <p className="text-sm text-gray-800">{siguiente?.nombre ?? 'No quedan fases por ejecutar.'}</p>
+          </div>
+          <div>
+            <h2 className="text-xs font-bold tracking-wide text-gray-500 uppercase">Lo que necesitamos de ti</h2>
+            <p className={`text-sm ${pendientes.length ? 'font-bold text-orange' : 'text-gray-800'}`}>
+              {pendientes.length
+                ? `Responder ${pendientes.length} trabajo${pendientes.length === 1 ? '' : 's'} adicional${pendientes.length === 1 ? '' : 'es'}.`
+                : 'Nada por ahora.'}
+            </p>
+          </div>
+        </Card>
+
+        {pendientes.map((a) => (
+          <AdicionalPendiente
+            key={a.id}
+            token={token}
+            adicional={a}
+            nombreSugerido={obra.cliente_nombre}
+            onRespondido={(actualizado) =>
+              onCambio({
+                ...datos,
+                adicionales: adicionales.map((x) => (x.id === actualizado.id ? { ...x, ...actualizado } : x)),
+              })
+            }
+          />
+        ))}
+
+        <Card>
+          <div className="flex items-center justify-between">
+            <CardTitle className="text-base text-navy">Avance general</CardTitle>
+            <span className="text-3xl font-black text-orange">{avance}%</span>
+          </div>
+          <Progress value={avance} className="mt-2 h-3" />
+          {entrega && !obra.entregado_a_conformidad && (
+            <p className="mt-3 text-sm text-gray-700">
+              Entrega estimada: <strong>{formatearDia(entrega)}</strong>
+              {diasExtra > 0 && obra.fecha_fin_estimada && (
+                <span className="block text-xs text-gray-500">
+                  Antes era {formatearDia(obra.fecha_fin_estimada)}. Se corrió {diasExtra} día
+                  {diasExtra === 1 ? '' : 's'} por los adicionales autorizados.
                 </span>
-                <h3 className="text-base font-bold text-emerald-950">
-                  Proyecto Recibido a Conformidad
-                </h3>
-                <p className="mt-1 text-xs text-emerald-900 leading-relaxed font-medium">
-                  Aceptado formalmente por: <strong>{obra.entregado_cliente_nombre}</strong>
-                </p>
-                <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-emerald-800 font-semibold">
-                  <span className="flex items-center gap-1">
-                    <Calendar className="size-3.5" />
-                    {obra.entregado_at ? new Date(obra.entregado_at).toLocaleDateString('es-CO', {
-                      year: 'numeric',
-                      month: 'long',
-                      day: 'numeric',
-                    }) : ''}
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <Clock className="size-3.5" />
-                    {obra.entregado_at ? new Date(obra.entregado_at).toLocaleTimeString('es-CO', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    }) : ''}
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <ShieldCheck className="size-3.5" /> Trazabilidad Digital Verificada
+              )}
+            </p>
+          )}
+          <ul className="mt-3 space-y-3">
+            {etapas.map((e) => (
+              <li key={e.id}>
+                <div className="flex justify-between gap-2 text-sm">
+                  <span className="font-semibold text-navy">{e.nombre}</span>
+                  <span className="shrink-0 text-gray-600">
+                    {e.porcentaje >= 100 ? 'Terminada' : e.porcentaje > 0 ? `${e.porcentaje}%` : 'Por iniciar'}
                   </span>
                 </div>
-                {obra.entregado_notas && (
-                  <p className="mt-2 text-[11px] italic text-emerald-900 border-t border-emerald-200/60 pt-1.5">
-                    Nota: "{obra.entregado_notas}"
+                <Progress value={e.porcentaje} className="mt-1 h-2" />
+                {e.cantidad_total !== null && (
+                  <p className="mt-1 text-xs text-gray-500">
+                    {e.cantidad_acumulada ?? 0} de {e.cantidad_total} {e.unidad_medida}
                   </p>
                 )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TARJETA 1: AVANCE GENERAL */}
-        <Card
-          className="text-white shadow-soft transition-all"
-          style={{
-            background: `linear-gradient(135deg, ${empresaColor} 0%, #0F172A 100%)`,
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-gray-200 uppercase tracking-wider">
-              Progreso General de la Obra
-            </span>
-            <span className="text-3xl sm:text-4xl font-black text-orange">{avance}%</span>
-          </div>
-
-          <div className="mt-3 h-3 w-full overflow-hidden rounded-full bg-white/20">
-            <div
-              className="h-full rounded-full bg-orange transition-all duration-700"
-              style={{ width: `${avance}%` }}
-            />
-          </div>
-
-          <div className="mt-3 flex items-center justify-between text-[11px] text-gray-300">
-            <span>
-              Estado: <strong className="text-white capitalize">{obra.estado}</strong>
-            </span>
-            <span>{etapas?.length || 0} fases en ejecución</span>
-          </div>
-        </Card>
-
-        {/* TARJETA 2: RESUMEN DE CAMPO EN LENGUAJE HUMANO */}
-        {ultimoResumen && (
-          <Card className="border-orange/20 bg-orange/5 shadow-2xs">
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-orange uppercase tracking-wider">
-              <Sparkles className="size-3.5" /> Novedades Recientes en Sitio
-            </div>
-            <p className="mt-2 text-sm text-gray-800 leading-relaxed font-semibold">
-              "{ultimoResumen}"
-            </p>
-            <p className="mt-2 text-[10px] text-gray-400 font-medium">
-              Reportado por el residente de obra para tu tranquilidad.
-            </p>
-          </Card>
-        )}
-
-        {/* TARJETA 3: VISOR 3D / RENDER 360 / RENDERS HD */}
-        {obra.modelo_visual_tipo !== 'ninguno' && (
-          <Card className="overflow-hidden p-0 shadow-soft border-gray-200">
-            <div className="border-b bg-gray-50 px-4 py-3 text-xs font-bold text-navy flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <Box className="size-4 text-orange" />
-                Diseño & Acabados Aprobados
-              </span>
-              <span className="text-[11px] text-gray-500 font-medium">
-                {obra.modelo_visual_tipo === '3d_glb'
-                  ? 'Modelo 3D Interactivo'
-                  : obra.modelo_visual_tipo === 'render_360'
-                    ? 'Panorámica 360°'
-                    : 'Renders de Calidad HD'}
-              </span>
-            </div>
-            <VisualViewer
-              tipo={obra.modelo_visual_tipo}
-              url={obra.modelo_visual_url}
-              titulo={`Diseño: ${obra.nombre}`}
-            />
-          </Card>
-        )}
-
-        {/* TARJETA 4: FASES Y METRADOS REALES */}
-        <Card className="shadow-soft">
-          <CardTitle className="text-base font-bold text-navy flex items-center gap-2">
-            <Layers className="size-4 text-orange" />
-            Avance por Fases de Trabajo
-          </CardTitle>
-          <CardDescription className="mb-3 text-xs">
-            Cantidades físicas ejecutadas y medidas en obra.
-          </CardDescription>
-
-          <div className="space-y-3">
-            {(etapas ?? []).map((etapa) => (
-              <div key={etapa.id} className="rounded-lg border border-gray-200 bg-white p-3 shadow-2xs">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-navy">{etapa.nombre}</span>
-                  <span className="font-extrabold text-navy">{etapa.porcentaje}%</span>
-                </div>
-                <Progress value={etapa.porcentaje} className="mt-2 h-2" />
-                <div className="mt-1.5 flex justify-between text-[11px] text-gray-500 font-medium">
-                  <span>
-                    Completado: <strong>{etapa.cantidad_acumulada || 0}</strong> de {etapa.cantidad_total || 100} {etapa.unidad_medida || 'm2'}
-                  </span>
-                  <span>{etapa.porcentaje >= 100 ? '✅ Finalizada' : 'En ejecución'}</span>
-                </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </Card>
 
-        {/* SECCIÓN DE ACEPTACIÓN FINAL / CONFORMIDAD (DISPONIBLE SI AVANCE >= 80% O POR CULMINACIÓN) */}
-        {!yaEntregado && (
-          <Card className="border-blue-200 bg-blue-50/40 p-4 shadow-soft">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <span className="text-[10px] font-black uppercase tracking-wider text-blue-800">
-                  Cierre de Entrega
-                </span>
-                <CardTitle className="text-base font-bold text-navy">
-                  ¿El proyecto ya está culminado?
-                </CardTitle>
-                <CardDescription className="text-xs text-gray-600 mt-1">
-                  Si ya recibiste las instalaciones y acabados a tu entera satisfacción, puedes registrar la conformidad de entrega.
-                </CardDescription>
-              </div>
-
-              {!mostrarFormularioCierre && (
-                <Button
-                  onClick={() => {
-                    setNombreConformidad(obra.cliente_nombre || '')
-                    setMostrarFormularioCierre(true)
-                  }}
-                  className="shrink-0 bg-navy text-white text-xs font-bold hover:bg-navy-hover"
-                >
-                  <CheckCircle2 className="size-4 mr-1 text-emerald-400" /> Dar Conformidad
-                </Button>
-              )}
-            </div>
-
-            {mostrarFormularioCierre && (
-              <div className="mt-4 border-t border-blue-200 pt-3 space-y-3">
-                <p className="text-xs font-semibold text-navy">
-                  Ingresa tu nombre completo para validar el recibo a satisfacción. Se registrará la fecha y hora exacta como constancia digital.
-                </p>
-
-                <Field label="Nombre Completo del Propietario / Recipiente" htmlFor="conf-nombre">
-                  <Input
-                    id="conf-nombre"
-                    value={nombreConformidad}
-                    onChange={(e) => setNombreConformidad(e.target.value)}
-                    placeholder="Ej. Carlos Andrés Restrepo"
-                    className="bg-white text-xs font-bold"
-                  />
-                </Field>
-
-                <Field label="Comentarios u Observaciones Finales (Opcional)" htmlFor="conf-notas">
-                  <Input
-                    id="conf-notas"
-                    value={notasConformidad}
-                    onChange={(e) => setNotasConformidad(e.target.value)}
-                    placeholder="Ej. Recibido a satisfacción con llaves y acabados completos."
-                    className="bg-white text-xs"
-                  />
-                </Field>
-
-                <div className="flex justify-end gap-2">
-                  <Button
-                    variant="outline"
-                    className="text-xs h-8"
-                    onClick={() => setMostrarFormularioCierre(false)}
-                  >
-                    Cancelar
-                  </Button>
-                  <Button
-                    disabled={!nombreConformidad.trim() || guardandoConformidad}
-                    onClick={handleAceptarConformidad}
-                    className="text-xs h-8 bg-emerald-600 text-white hover:bg-emerald-700 font-bold"
-                  >
-                    <Check className="size-3.5 mr-1" />
-                    {guardandoConformidad ? 'Registrando...' : 'Confirmar y Finalizar Proyecto'}
-                  </Button>
-                </div>
-              </div>
+        {(presupuesto !== null && total > 0) || respondidos.length > 0 ? (
+          <Card>
+            <CardTitle className="text-base text-navy">
+              {presupuesto !== null ? 'Valor y adicionales' : 'Adicionales'}
+            </CardTitle>
+            {presupuesto !== null && total > 0 && (
+              <p className="mt-2 text-sm text-gray-700">
+                Contrato {formatearPresupuestoCOP(presupuesto).formateado} · Total con adicionales autorizados{' '}
+                <strong>{formatearPresupuestoCOP(total).formateado}</strong>
+              </p>
             )}
+            <ul className="mt-2 divide-y divide-gray-100">
+              {respondidos.map((a) => (
+                <li key={a.id} className="flex justify-between gap-3 py-2 text-sm">
+                  <div>
+                    <p className="font-semibold text-navy">{a.titulo}</p>
+                    <p className="text-xs text-gray-500">
+                      {a.estado === 'aprobado' ? 'Autorizado' : 'Rechazado'}
+                      {a.aprobado_por_nombre ? ` por ${a.aprobado_por_nombre}` : ''}
+                      {a.aprobado_at ? ` el ${formatearDia(a.aprobado_at)}` : ''}
+                    </p>
+                  </div>
+                  {a.costo_adicional !== null && (
+                    <span className={a.estado === 'aprobado' ? 'font-bold text-navy' : 'text-gray-400 line-through'}>
+                      {formatearPresupuestoCOP(a.costo_adicional).formateado}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Card>
+        ) : null}
+
+        {reportes.length > 0 && (
+          <Card>
+            <CardTitle className="text-base text-navy">Historial de la obra</CardTitle>
+            <ul className="mt-2 space-y-2">
+              {reportes.slice(0, 10).map((r) => (
+                <li key={r.id} className="rounded-md border-l-4 border-navy bg-gray-50 p-3">
+                  <p className="text-xs font-bold text-gray-500">
+                    {formatearFecha(r.captured_at)}
+                    {faseDeReporte.get(r.id) ? ` · ${faseDeReporte.get(r.id)}` : ''}
+                  </p>
+                  <p className="mt-1 text-sm text-gray-800">{r.texto}</p>
+                </li>
+              ))}
+            </ul>
           </Card>
         )}
 
-        {/* TARJETA 5: CRONOLOGÍA DE ACTIVIDAD */}
-        <Card className="shadow-soft">
-          <CardTitle className="text-base font-bold text-navy flex items-center gap-2">
-            <Calendar className="size-4 text-orange" />
-            Bitácora de Campo Reciente
-          </CardTitle>
-          <CardDescription className="mb-3 text-xs">
-            Registro cronológico de actividades y clima en sitio.
-          </CardDescription>
+        {obra.modelo_visual_tipo !== 'ninguno' && obra.modelo_visual_url && (
+          <Card className="overflow-hidden p-0">
+            <Suspense fallback={<div className="h-64 animate-pulse bg-gray-100" />}>
+              <VisualViewer tipo={obra.modelo_visual_tipo} url={obra.modelo_visual_url} titulo={`Diseño: ${obra.nombre}`} />
+            </Suspense>
+          </Card>
+        )}
 
-          {!reportes || reportes.length === 0 ? (
-            <p className="text-xs text-gray-400 text-center py-4">
-              Aún no hay reportes de campo registrados en esta obra.
-            </p>
-          ) : (
-            <div className="space-y-2">
-              {reportes.slice(0, 5).map((r) => (
-                <div key={r.id} className="rounded-lg border-l-4 border-navy bg-gray-50 p-3 text-xs">
-                  <div className="flex justify-between text-[11px] text-gray-500 font-bold">
-                    <span className="text-navy">{formatearFecha(r.captured_at)}</span>
-                    {r.clima && <span className="capitalize">Clima: {r.clima}</span>}
-                  </div>
-                  <p className="mt-1.5 text-gray-800 font-medium leading-relaxed">
-                    {r.resumen_cliente_ia || r.nota_tecnica}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
+        <Entrega
+          token={token}
+          datos={datos}
+          puedeFirmar={avance >= 100 && pendientes.length === 0}
+          onFirmada={(cambios) => onCambio({ ...datos, obra: { ...obra, ...cambios } })}
+        />
 
-        <footer className="mt-8 pt-4 text-center">
-          <p className="text-xs text-gray-500 font-medium">
-            ¿Tienes alguna consulta o novedad sobre tu proyecto?
-          </p>
-          <p className="mt-1 text-xs text-navy font-bold">
-            Comunícate directamente con el equipo de {empresaNombre}.
-          </p>
-          <div className="mt-4 flex justify-center">
+        <footer className="pt-4 text-center">
+          <p className="text-sm text-gray-500">¿Preguntas? Escríbele al equipo de {empresa.nombre}.</p>
+          <div className="mt-3 flex justify-center">
             <Logo className="text-xs text-gray-300 opacity-60" />
           </div>
         </footer>
-      </div>
+      </main>
     </div>
+  )
+}
+
+/** Autorizar pide confirmación con nombre: un toque accidental no compromete dinero. */
+function AdicionalPendiente({
+  token,
+  adicional,
+  nombreSugerido,
+  onRespondido,
+}: {
+  token: string
+  adicional: PortalAdicional
+  nombreSugerido: string
+  onRespondido: (a: PortalAdicional) => void
+}) {
+  const [decision, setDecision] = useState<'aprobado' | 'rechazado' | null>(null)
+  const [nombre, setNombre] = useState(nombreSugerido)
+  const [enviando, setEnviando] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const valor = formatearPresupuestoCOP(adicional.costo_adicional ?? 0).formateado
+  const dias = adicional.tiempo_adicional_dias
+
+  async function confirmar() {
+    if (!decision) return
+    setEnviando(true)
+    setError(null)
+    try {
+      onRespondido(await responderAdicionalPortal({ token, adicionalId: adicional.id, decision, actorNombre: nombre.trim() }))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar tu respuesta.')
+      setEnviando(false)
+    }
+  }
+
+  return (
+    <Card className="border-2 border-orange bg-orange/5">
+      <CardTitle className="text-base text-navy">{adicional.titulo}</CardTitle>
+      {adicional.descripcion && <p className="mt-1 text-sm text-gray-600">{adicional.descripcion}</p>}
+      <p className="mt-2 text-lg font-black text-navy">
+        {valor}
+        {dias > 0 && <span className="text-sm font-semibold text-gray-600"> · +{dias} días</span>}
+      </p>
+      {error && <Alert variant="danger" title={error} />}
+      {decision === null ? (
+        <div className="mt-3 flex gap-2">
+          <Button variant="outline" className="flex-1" onClick={() => setDecision('rechazado')}>
+            Rechazar
+          </Button>
+          <Button className="flex-1" onClick={() => setDecision('aprobado')}>
+            Autorizar
+          </Button>
+        </div>
+      ) : (
+        <div className="mt-3 space-y-3 border-t border-orange/30 pt-3">
+          <p className="text-sm text-gray-800">
+            {decision === 'aprobado'
+              ? `Vas a autorizar este trabajo por ${valor}${dias > 0 ? ` y ${dias} días más` : ''}.`
+              : 'Vas a rechazar este trabajo.'}{' '}
+            Queda registrado con tu nombre, fecha y hora, y no se puede cambiar.
+          </p>
+          <Field label="Tu nombre completo" htmlFor={`nombre-${adicional.id}`}>
+            <Input id={`nombre-${adicional.id}`} value={nombre} onChange={(e) => setNombre(e.target.value)} />
+          </Field>
+          <div className="flex gap-2">
+            <Button variant="outline" className="flex-1" disabled={enviando} onClick={() => setDecision(null)}>
+              Volver
+            </Button>
+            <Button className="flex-1" disabled={enviando || nombre.trim().length < 3} onClick={confirmar}>
+              {enviando ? 'Enviando…' : decision === 'aprobado' ? 'Confirmar autorización' : 'Confirmar rechazo'}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+function Entrega({
+  token,
+  datos,
+  puedeFirmar,
+  onFirmada,
+}: {
+  token: string
+  datos: PortalViewData
+  puedeFirmar: boolean
+  onFirmada: (cambios: Partial<PortalViewData['obra']>) => void
+}) {
+  const { obra } = datos
+  const [abierto, setAbierto] = useState(false)
+  const [nombre, setNombre] = useState(obra.cliente_nombre)
+  const [notas, setNotas] = useState('')
+  const [enviando, setEnviando] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  if (obra.entregado_a_conformidad) {
+    return (
+      <Card className="border-emerald-500 bg-emerald-50">
+        <CardTitle className="flex items-center gap-2 text-base text-emerald-950">
+          <CheckCircle2 className="size-5 text-emerald-600" /> Obra recibida a conformidad
+        </CardTitle>
+        <p className="mt-1 text-sm text-emerald-900">
+          Firmada por {obra.entregado_cliente_nombre}
+          {obra.entregado_at ? ` el ${formatearDia(obra.entregado_at)}` : ''}.
+        </p>
+        {obra.entregado_notas && <p className="mt-1 text-xs text-emerald-900">Nota: {obra.entregado_notas}</p>}
+      </Card>
+    )
+  }
+  if (!puedeFirmar) return null
+
+  async function firmar() {
+    setEnviando(true)
+    setError(null)
+    try {
+      onFirmada(
+        await aceptarConformidadPortal({ token, actorNombre: nombre.trim(), notas: notas.trim() || undefined }),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar la conformidad.')
+      setEnviando(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardTitle className="text-base text-navy">La obra está al 100%</CardTitle>
+      {!abierto ? (
+        <Button className="mt-3 w-full" onClick={() => setAbierto(true)}>
+          Recibir la obra
+        </Button>
+      ) : (
+        <div className="mt-3 space-y-3">
+          <p className="text-sm text-gray-700">
+            Al confirmar declaras que recibiste la obra a satisfacción. Queda registrado y no se puede deshacer.
+          </p>
+          {error && <Alert variant="danger" title={error} />}
+          <Field label="Tu nombre completo" htmlFor="conf-nombre">
+            <Input id="conf-nombre" value={nombre} onChange={(e) => setNombre(e.target.value)} />
+          </Field>
+          <Field label="Observaciones (opcional)" htmlFor="conf-notas">
+            <Input id="conf-notas" value={notas} onChange={(e) => setNotas(e.target.value)} />
+          </Field>
+          <div className="flex gap-2">
+            <Button variant="outline" className="flex-1" disabled={enviando} onClick={() => setAbierto(false)}>
+              Volver
+            </Button>
+            <Button className="flex-1" disabled={enviando || nombre.trim().length < 3} onClick={firmar}>
+              {enviando ? 'Registrando…' : 'Confirmar entrega'}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Card>
   )
 }

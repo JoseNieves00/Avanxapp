@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
-  AlertTriangle,
   Building,
   Check,
   CreditCard,
@@ -23,13 +22,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
 import { db, type Organizacion, type PlanSuscripcion } from '@/lib/db'
+import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 
 export const Route = createFileRoute('/admin')({
   component: AdminPage,
 })
-
-const MAX_INTENTOS_FALLIDOS = 5
-const TIEMPO_BLOQUEO_MS = 15 * 60 * 1000
 
 // Planes comerciales iniciales por defecto
 const PLANES_BASE: PlanSuscripcion[] = [
@@ -67,50 +64,6 @@ const PLANES_BASE: PlanSuscripcion[] = [
     created_at: new Date().toISOString(),
   },
 ]
-
-// Empresas de prueba si la base de datos está vacía
-const EMPRESAS_BASE: Organizacion[] = [
-  {
-    id: 'org-1',
-    nombre: 'Constructora Hábitat & Diseño S.A.S.',
-    slug: 'habitat-diseno',
-    nit_rut: '901.458.120-1',
-    plan_id: 'plan_pro',
-    estado: 'activa',
-    limite_obras_activas: 10,
-    storage_usado_mb: 680,
-    created_at: new Date(Date.now() - 30 * 86400000).toISOString(),
-  },
-  {
-    id: 'org-2',
-    nombre: 'Espacios & Acabados Remodelaciones',
-    slug: 'espacios-acabados',
-    nit_rut: '900.842.331-4',
-    plan_id: 'plan_starter',
-    estado: 'activa',
-    limite_obras_activas: 3,
-    storage_usado_mb: 120,
-    created_at: new Date(Date.now() - 15 * 86400000).toISOString(),
-  },
-  {
-    id: 'org-3',
-    nombre: 'Ingeniería Civil Andina',
-    slug: 'civil-andina',
-    nit_rut: '901.129.504-8',
-    plan_id: 'plan_enterprise',
-    estado: 'en_prueba',
-    limite_obras_activas: 50,
-    storage_usado_mb: 350,
-    created_at: new Date().toISOString(),
-  },
-]
-
-function sanitizarEntrada(texto: string): string {
-  return texto
-    .replace(/[\0\x08\x09\x1a\n\r"'\\\%]/g, '')
-    .replace(/(--|;|\/\*|\*\/|union|select|insert|drop|delete|update)/gi, '')
-    .trim()
-}
 
 function validarEmail(email: string): boolean {
   return /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$/.test(email)
@@ -153,105 +106,105 @@ function AdminPage() {
     }
   }, [])
 
-  // 2. Control de Acceso y Blindaje de Seguridad
-  const [autenticado, setAutenticado] = useState<boolean>(() => {
-    return sessionStorage.getItem('avanx_admin_session') === 'active'
-  })
+  // 2. Control de Acceso vía Supabase Auth + verificación is_super_admin en servidor
+  const [autenticado, setAutenticado] = useState(false)
+  const [adminEmail, setAdminEmail] = useState('')
+  const [verificandoSesion, setVerificandoSesion] = useState(true)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [errorLogin, setErrorLogin] = useState<string | null>(null)
-  const [intentosRestantes, setIntentosRestantes] = useState<number>(() => {
-    const guardados = parseInt(localStorage.getItem('avanx_admin_attempts') || '0', 10)
-    return Math.max(0, MAX_INTENTOS_FALLIDOS - guardados)
-  })
-  const [bloqueadoHasta, setBloqueadoHasta] = useState<number | null>(() => {
-    const time = localStorage.getItem('avanx_admin_lockout')
-    return time ? parseInt(time, 10) : null
-  })
-  const [segundosBloqueo, setSegundosBloqueo] = useState(0)
+  const [cargandoLogin, setCargandoLogin] = useState(false)
 
   useEffect(() => {
-    if (!bloqueadoHasta) return
-    const ahora = Date.now()
-    if (ahora >= bloqueadoHasta) {
-      localStorage.removeItem('avanx_admin_lockout')
-      localStorage.removeItem('avanx_admin_attempts')
-      setBloqueadoHasta(null)
-      setIntentosRestantes(MAX_INTENTOS_FALLIDOS)
-      return
-    }
-
-    setSegundosBloqueo(Math.ceil((bloqueadoHasta - ahora) / 1000))
-    const interval = setInterval(() => {
-      const remaining = Math.ceil((bloqueadoHasta - Date.now()) / 1000)
-      if (remaining <= 0) {
-        localStorage.removeItem('avanx_admin_lockout')
-        localStorage.removeItem('avanx_admin_attempts')
-        setBloqueadoHasta(null)
-        setIntentosRestantes(MAX_INTENTOS_FALLIDOS)
-        clearInterval(interval)
-      } else {
-        setSegundosBloqueo(remaining)
+    let activo = true
+    async function verificarSesionSuperAdmin() {
+      if (!isSupabaseConfigured) {
+        if (activo) setVerificandoSesion(false)
+        return
       }
-    }, 1000)
+      const { data: sessionData } = await supabase.auth.getSession()
+      const user = sessionData.session?.user
+      if (!user) {
+        if (activo) setVerificandoSesion(false)
+        return
+      }
+      const { data: perfil } = await supabase
+        .from('usuarios_perfil')
+        .select('email, is_super_admin')
+        .eq('id', user.id)
+        .maybeSingle()
 
-    return () => clearInterval(interval)
-  }, [bloqueadoHasta])
+      if (activo) {
+        if (perfil?.is_super_admin) {
+          setAdminEmail(perfil.email || user.email || '')
+          setAutenticado(true)
+        }
+        setVerificandoSesion(false)
+      }
+    }
+    void verificarSesionSuperAdmin()
+    return () => {
+      activo = false
+    }
+  }, [])
 
   async function handleLoginSubmit(e: React.FormEvent) {
     e.preventDefault()
     setErrorLogin(null)
 
-    if (bloqueadoHasta && Date.now() < bloqueadoHasta) {
-      setErrorLogin(`Bloqueo de seguridad activo. Espera ${segundosBloqueo} segundos.`)
+    if (!isSupabaseConfigured) {
+      setErrorLogin('Supabase no está configurado. Conecta el proyecto para autenticar Super Admins.')
       return
     }
 
-    const emailLimpio = sanitizarEntrada(email)
-    const passLimpio = password.trim()
+    const emailLimpio = email.trim()
+    const passLimpio = password
 
     if (!validarEmail(emailLimpio)) {
-      registrarIntentoFallido('Formato de correo inválido.')
+      setErrorLogin('Formato de correo inválido.')
       return
     }
     if (passLimpio.length < 8) {
-      registrarIntentoFallido('Contraseña no cumple el estándar mínimo.')
+      setErrorLogin('La contraseña debe tener al menos 8 caracteres.')
       return
     }
 
-    const esAdminAutorizado =
-      emailLimpio.toLowerCase() === 'admin@avanxapp.com' && passLimpio === 'Avanxapp2026*'
+    setCargandoLogin(true)
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: emailLimpio,
+        password: passLimpio,
+      })
 
-    if (esAdminAutorizado) {
-      localStorage.removeItem('avanx_admin_attempts')
-      localStorage.removeItem('avanx_admin_lockout')
-      sessionStorage.setItem('avanx_admin_session', 'active')
+      if (error || !data.user) {
+        setErrorLogin('Credenciales inválidas.')
+        return
+      }
+
+      const { data: perfil } = await supabase
+        .from('usuarios_perfil')
+        .select('email, is_super_admin')
+        .eq('id', data.user.id)
+        .maybeSingle()
+
+      if (!perfil?.is_super_admin) {
+        await supabase.auth.signOut()
+        setErrorLogin('Tu cuenta no tiene permisos de Super Admin.')
+        return
+      }
+
+      setAdminEmail(perfil.email || data.user.email || emailLimpio)
       setAutenticado(true)
-    } else {
-      registrarIntentoFallido('Credenciales de Super Admin no autorizadas.')
+    } finally {
+      setCargandoLogin(false)
     }
   }
 
-  function registrarIntentoFallido(mensaje: string) {
-    const nuevosIntentos = parseInt(localStorage.getItem('avanx_admin_attempts') || '0', 10) + 1
-    localStorage.setItem('avanx_admin_attempts', nuevosIntentos.toString())
-    const restantes = Math.max(0, MAX_INTENTOS_FALLIDOS - nuevosIntentos)
-    setIntentosRestantes(restantes)
-
-    if (nuevosIntentos >= MAX_INTENTOS_FALLIDOS) {
-      const lockoutTime = Date.now() + TIEMPO_BLOQUEO_MS
-      localStorage.setItem('avanx_admin_lockout', lockoutTime.toString())
-      setBloqueadoHasta(lockoutTime)
-      setErrorLogin('Límite de intentos superado. Bloqueo de seguridad activado por 15 minutos.')
-    } else {
-      setErrorLogin(`${mensaje} Te quedan ${restantes} intento(s) antes del bloqueo.`)
-    }
-  }
-
-  function handleLogout() {
-    sessionStorage.removeItem('avanx_admin_session')
+  async function handleLogout() {
+    await supabase.auth.signOut()
     setAutenticado(false)
+    setAdminEmail('')
   }
 
   // --------------------------------------------------------------------------
@@ -282,13 +235,41 @@ function AdminPage() {
   const [busqueda, setBusqueda] = useState('')
   const [filtroEstado, setFiltroEstado] = useState<'todos' | 'activa' | 'en_prueba' | 'suspendida'>('todos')
 
-  // Carga de datos locales (Dexie)
+  // Carga de datos (Supabase en servidor cuando está autenticado; Dexie fallback)
+  const [empresasSrv, setEmpresasSrv] = useState<Organizacion[] | null>(null)
+  const [planesSrv, setPlanesSrv] = useState<PlanSuscripcion[] | null>(null)
+  const [errorAdmin, setErrorAdmin] = useState<string | null>(null)
+
   const empresasDb = useLiveQuery(() => db.organizaciones.toArray(), [])
   const planesDb = useLiveQuery(() => db.planes.toArray(), [])
 
-  // Inicializar con demos si la base está vacía
-  const planes: PlanSuscripcion[] = planesDb && planesDb.length > 0 ? planesDb : PLANES_BASE
-  const empresas: Organizacion[] = empresasDb && empresasDb.length > 0 ? empresasDb : EMPRESAS_BASE
+  useEffect(() => {
+    if (!autenticado || !isSupabaseConfigured) return
+    let activo = true
+    async function cargarAdminDatos() {
+      const [orgsRes, planesRes] = await Promise.all([
+        supabase.from('organizaciones').select('*').order('created_at', { ascending: false }),
+        supabase.from('planes_suscripcion').select('*').order('precio_cop_mes', { ascending: true }),
+      ])
+      if (!activo) return
+      if (orgsRes.data) setEmpresasSrv(orgsRes.data as Organizacion[])
+      if (planesRes.data) setPlanesSrv(planesRes.data as PlanSuscripcion[])
+    }
+    void cargarAdminDatos()
+    return () => {
+      activo = false
+    }
+  }, [autenticado])
+
+  const planes: PlanSuscripcion[] = isSupabaseConfigured && planesSrv !== null
+    ? planesSrv
+    : planesDb && planesDb.length > 0
+      ? planesDb
+      : PLANES_BASE
+  const empresas = useMemo<Organizacion[]>(
+    () => (isSupabaseConfigured && empresasSrv !== null ? empresasSrv : (empresasDb ?? [])),
+    [empresasSrv, empresasDb],
+  )
 
   // Cálculo de MRR (Ingresos Recurrentes Mensuales)
   const mrrEstimado = useMemo(() => {
@@ -296,7 +277,7 @@ function AdminPage() {
     planes.forEach((p) => mapaPrecios.set(p.id, p.precio_cop_mes))
     return empresas
       .filter((e) => e.estado === 'activa')
-      .reduce((sum, e) => sum + (mapaPrecios.get(e.plan_id) || 199000), 0)
+      .reduce((sum, e) => sum + (mapaPrecios.get(e.plan_id) ?? 0), 0)
   }, [empresas, planes])
 
   const empresasFiltradas = useMemo(() => {
@@ -313,12 +294,13 @@ function AdminPage() {
   // Crear Empresa
   async function handleCrearEmpresa() {
     if (!nombreEmpresa.trim()) return
+    setErrorAdmin(null)
 
     const planElegido = planes.find((p) => p.id === planParaEmpresa)
     const nuevaOrg: Organizacion = {
       id: crypto.randomUUID(),
       nombre: nombreEmpresa.trim(),
-      slug: slugEmpresa.trim() || nombreEmpresa.toLowerCase().replace(/\s+/g, '-'),
+      slug: slugEmpresa.trim() || nombreEmpresa.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
       nit_rut: nitEmpresa.trim() || undefined,
       plan_id: planParaEmpresa,
       estado: 'activa',
@@ -328,7 +310,31 @@ function AdminPage() {
       created_at: new Date().toISOString(),
     }
 
-    await db.organizaciones.add(nuevaOrg)
+    if (isSupabaseConfigured) {
+      const { data, error } = await supabase
+        .from('organizaciones')
+        .insert({
+          id: nuevaOrg.id,
+          nombre: nuevaOrg.nombre,
+          slug: nuevaOrg.slug,
+          nit_rut: nuevaOrg.nit_rut ?? null,
+          plan_id: nuevaOrg.plan_id,
+          estado: nuevaOrg.estado,
+          limite_obras_activas: nuevaOrg.limite_obras_activas,
+          limite_usuarios: nuevaOrg.limite_usuarios,
+        })
+        .select('*')
+        .single()
+
+      if (error || !data) {
+        setErrorAdmin(error?.message || 'No se pudo crear la empresa en Supabase.')
+        return
+      }
+      setEmpresasSrv((prev) => [data as Organizacion, ...(prev ?? [])])
+    } else {
+      await db.organizaciones.add(nuevaOrg)
+    }
+
     setNombreEmpresa('')
     setSlugEmpresa('')
     setNitEmpresa('')
@@ -338,9 +344,10 @@ function AdminPage() {
   // Crear Nuevo Plan Comercial
   async function handleCrearPlan() {
     if (!nuevoPlanNombre.trim()) return
+    setErrorAdmin(null)
 
     const nuevoPlan: PlanSuscripcion = {
-      id: `plan_${nuevoPlanNombre.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}`,
+      id: `plan_${nuevoPlanNombre.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now()}`,
       nombre: nuevoPlanNombre.trim(),
       precio_cop_mes: parseFloat(nuevoPlanPrecio) || 0,
       limite_obras: parseInt(nuevoPlanObras, 10) || 5,
@@ -351,7 +358,22 @@ function AdminPage() {
       created_at: new Date().toISOString(),
     }
 
-    await db.planes.add(nuevoPlan)
+    if (isSupabaseConfigured) {
+      const { data, error } = await supabase
+        .from('planes_suscripcion')
+        .insert(nuevoPlan)
+        .select('*')
+        .single()
+
+      if (error || !data) {
+        setErrorAdmin(error?.message || 'No se pudo crear el plan en Supabase.')
+        return
+      }
+      setPlanesSrv((prev) => [...(prev ?? []), data as PlanSuscripcion])
+    } else {
+      await db.planes.add(nuevoPlan)
+    }
+
     setNuevoPlanNombre('')
     setModalPlan(false)
   }
@@ -359,6 +381,24 @@ function AdminPage() {
   // Conmutar estado de servicio de una empresa
   async function toggleEstado(org: Organizacion) {
     const nuevoEstado = org.estado === 'activa' ? 'suspendida' : 'activa'
+    setErrorAdmin(null)
+
+    if (isSupabaseConfigured) {
+      const { error } = await supabase
+        .from('organizaciones')
+        .update({ estado: nuevoEstado, updated_at: new Date().toISOString() })
+        .eq('id', org.id)
+
+      if (error) {
+        setErrorAdmin(error.message)
+        return
+      }
+      setEmpresasSrv((prev) =>
+        (prev ?? []).map((item) => (item.id === org.id ? { ...item, estado: nuevoEstado } : item)),
+      )
+      return
+    }
+
     await db.organizaciones.update(org.id, { estado: nuevoEstado })
   }
 
@@ -372,11 +412,11 @@ function AdminPage() {
           <div className="text-center">
             <div className="relative mx-auto flex size-20 items-center justify-center rounded-2xl border border-slate-700 bg-slate-950 p-3 shadow-2xl">
               <img src="/admin-favicon.png" alt="Avanxapp ERP" className="size-full object-contain" />
-              <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full bg-orange text-[10px] font-black text-white ring-2 ring-slate-900">
+              <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full bg-orange text-xs font-black text-white ring-2 ring-slate-900">
                 ★
               </span>
             </div>
-            <span className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-orange/10 px-3 py-1 text-[11px] font-extrabold tracking-wider text-orange uppercase">
+            <span className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-orange/10 px-3 py-1 text-xs font-extrabold tracking-wider text-orange uppercase">
               <ShieldCheck className="size-3.5" /> Super Admin Gateway
             </span>
             <h1 className="mt-2 text-2xl font-black tracking-tight text-white">
@@ -392,23 +432,23 @@ function AdminPage() {
               <label className="text-xs font-bold text-slate-300">Correo Electrónico de Super Admin</label>
               <Input
                 type="email"
-                placeholder="admin@avanxapp.com"
+                placeholder="tu-correo@empresa.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                disabled={Boolean(bloqueadoHasta)}
+                disabled={cargandoLogin || verificandoSesion}
                 className="mt-1 border-slate-700 bg-slate-950 text-sm text-white placeholder:text-slate-600 focus:border-orange"
               />
             </div>
 
             <div>
-              <label className="text-xs font-bold text-slate-300">Llave Maestra de Acceso</label>
+              <label className="text-xs font-bold text-slate-300">Contraseña</label>
               <div className="relative mt-1">
                 <Input
                   type={showPassword ? 'text' : 'password'}
                   placeholder="••••••••••••"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  disabled={Boolean(bloqueadoHasta)}
+                  disabled={cargandoLogin || verificandoSesion}
                   className="border-slate-700 bg-slate-950 pr-10 text-sm text-white placeholder:text-slate-600 focus:border-orange"
                 />
                 <button
@@ -428,33 +468,22 @@ function AdminPage() {
               </div>
             )}
 
-            {bloqueadoHasta && (
-              <div className="rounded-lg border border-amber-500/30 bg-amber-950/40 p-3 text-center text-xs font-bold text-amber-300">
-                <AlertTriangle className="mr-1 inline size-4 text-amber-400" />
-                Bloqueo activo: {segundosBloqueo}s restantes
-              </div>
-            )}
-
             <Button
               type="submit"
-              disabled={Boolean(bloqueadoHasta)}
+              disabled={cargandoLogin || verificandoSesion}
               className="w-full bg-orange text-sm font-bold text-white hover:brightness-95"
             >
               <KeyRound className="mr-2 size-4" />
-              Autenticar y Acceder
+              {verificandoSesion ? 'Verificando sesión...' : cargandoLogin ? 'Autenticando...' : 'Autenticar y Acceder'}
             </Button>
           </form>
 
           <div className="mt-6 border-t border-slate-800 pt-4 text-center">
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
+            <div className="flex items-center justify-center text-xs text-slate-400">
               <span className="flex items-center gap-1 text-emerald-400">
-                <ShieldCheck className="size-3.5" /> Blindaje SQLi & BruteForce
+                <ShieldCheck className="size-3.5" /> Autenticación verificada en servidor
               </span>
-              <span>Intentos: {intentosRestantes}/5</span>
             </div>
-            <p className="mt-2 text-[10px] text-slate-500">
-              Acceso local demo: <code className="text-orange">admin@avanxapp.com</code> / <code className="text-orange">Avanxapp2026*</code>
-            </p>
           </div>
         </div>
       </div>
@@ -474,7 +503,7 @@ function AdminPage() {
               <img src="/admin-favicon.png" alt="Avanxapp ERP" className="size-full object-contain" />
             </div>
             <div>
-              <p className="text-[10px] font-extrabold tracking-widest text-orange uppercase">
+              <p className="text-xs font-extrabold tracking-widest text-orange uppercase">
                 Avanxapp Platform
               </p>
               <h2 className="text-base font-black tracking-tight text-white">Super Admin ERP</h2>
@@ -513,8 +542,8 @@ function AdminPage() {
         <div className="border-t border-slate-800 pt-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <div className="truncate">
-              <p className="font-bold text-white">admin@avanxapp.com</p>
-              <p className="text-[10px] text-emerald-400">Super Admin Activo</p>
+              <p className="font-bold text-white">{adminEmail || 'Super Admin'}</p>
+              <p className="text-xs text-emerald-400">Super Admin Activo</p>
             </div>
             <button
               type="button"
@@ -576,6 +605,12 @@ function AdminPage() {
           </div>
         </header>
 
+        {errorAdmin && (
+          <div className="mb-4 rounded-lg border border-red-500/30 bg-red-950/40 px-4 py-2.5 text-xs text-red-300">
+            {errorAdmin}
+          </div>
+        )}
+
         {/* METRICAS DE FACTURACIÓN & NEGOCIO */}
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 shadow-sm backdrop-blur-xs">
@@ -587,7 +622,7 @@ function AdminPage() {
               {empresas.filter((e) => e.estado === 'activa').length}
               <span className="text-xs font-medium text-slate-500"> / {empresas.length}</span>
             </p>
-            <span className="mt-1 text-[11px] text-emerald-400 font-bold">Clientes con servicio ON</span>
+            <span className="mt-1 text-xs text-emerald-400 font-bold">Clientes con servicio ON</span>
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 shadow-sm backdrop-blur-xs">
@@ -598,7 +633,7 @@ function AdminPage() {
             <p className="mt-2 text-2xl font-black text-emerald-400 sm:text-3xl">
               {formatearCOP(mrrEstimado)}
             </p>
-            <span className="mt-1 text-[11px] text-slate-400">Ingresos mensuales recurrentes</span>
+            <span className="mt-1 text-xs text-slate-400">Ingresos mensuales recurrentes</span>
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 shadow-sm backdrop-blur-xs">
@@ -609,7 +644,7 @@ function AdminPage() {
             <p className="mt-2 text-2xl font-black text-white sm:text-3xl">
               {empresas.filter((e) => e.estado === 'en_prueba').length}
             </p>
-            <span className="mt-1 text-[11px] text-cyan-400">Trials activos</span>
+            <span className="mt-1 text-xs text-cyan-400">Trials activos</span>
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 shadow-sm backdrop-blur-xs">
@@ -618,7 +653,7 @@ function AdminPage() {
               <CreditCard className="size-4 text-orange" />
             </div>
             <p className="mt-2 text-2xl font-black text-white sm:text-3xl">{planes.length}</p>
-            <span className="mt-1 text-[11px] text-slate-400">Ofertas comerciales activas</span>
+            <span className="mt-1 text-xs text-slate-400">Ofertas comerciales activas</span>
           </div>
         </div>
 
@@ -661,7 +696,7 @@ function AdminPage() {
             <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/60 shadow-xl">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-800 bg-slate-950/80 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
+                  <thead className="border-b border-slate-800 bg-slate-950/80 text-xs font-extrabold uppercase tracking-wider text-slate-400">
                     <tr>
                       <th className="px-5 py-3.5">Empresa Cliente</th>
                       <th className="px-4 py-3.5">Plan de Servicio</th>
@@ -685,16 +720,16 @@ function AdminPage() {
                           <tr key={org.id} className="transition-colors hover:bg-slate-800/40">
                             <td className="px-5 py-3.5">
                               <div className="font-bold text-white">{org.nombre}</div>
-                              <span className="text-[10px] text-slate-400">
+                              <span className="text-xs text-slate-400">
                                 {org.nit_rut ? `NIT: ${org.nit_rut}` : 'Sin NIT'}
                               </span>
                             </td>
 
                             <td className="px-4 py-3.5">
-                              <span className="rounded-full bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-200">
+                              <span className="rounded-full bg-slate-800 px-2.5 py-1 text-xs font-bold text-slate-200">
                                 {planActual?.nombre || org.plan_id.replace('plan_', '')}
                               </span>
-                              <p className="mt-0.5 text-[10px] text-emerald-400">
+                              <p className="mt-0.5 text-xs text-emerald-400">
                                 {formatearCOP(planActual?.precio_cop_mes || 199000)}/mes
                               </p>
                             </td>
@@ -707,7 +742,7 @@ function AdminPage() {
 
                             <td className="px-4 py-3.5">
                               <span
-                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-extrabold uppercase ${
                                   org.estado === 'activa'
                                     ? 'bg-emerald-950/60 text-emerald-400 ring-1 ring-emerald-500/30'
                                     : org.estado === 'en_prueba'
@@ -782,7 +817,7 @@ function AdminPage() {
                   <div>
                     <div className="flex items-center justify-between">
                       <h4 className="text-base font-bold text-white">{p.nombre}</h4>
-                      <span className="rounded-full bg-orange/10 px-2 py-0.5 text-[10px] font-extrabold text-orange uppercase">
+                      <span className="rounded-full bg-orange/10 px-2 py-0.5 text-xs font-extrabold text-orange uppercase">
                         Activo
                       </span>
                     </div>
@@ -824,7 +859,7 @@ function AdminPage() {
                     </ul>
                   </div>
 
-                  <p className="mt-5 text-[10px] text-slate-500 border-t border-slate-800/60 pt-3">
+                  <p className="mt-5 text-xs text-slate-500 border-t border-slate-800/60 pt-3">
                     ID Plan: {p.id}
                   </p>
                 </div>

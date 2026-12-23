@@ -18,12 +18,16 @@ import { Dialog } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Field, Input } from '@/components/ui/input'
 import { db, type Proveedor } from '@/lib/db'
+import { encolar } from '@/lib/outbox'
+import { usePermisos } from '@/lib/rol'
+import { syncOutbox } from '@/lib/sync'
 
 export const Route = createFileRoute('/proveedores')({
   component: ProveedoresPage,
 })
 
 function ProveedoresPage() {
+  const { supervisa } = usePermisos()
   const [busqueda, setBusqueda] = useState('')
   const [dialogoAbierto, setDialogoAbierto] = useState(false)
   const [proveedorEditando, setProveedorEditando] = useState<Proveedor | null>(null)
@@ -82,7 +86,8 @@ function ProveedoresPage() {
     const ahora = new Date().toISOString()
 
     if (proveedorEditando) {
-      await db.proveedores.update(proveedorEditando.id, {
+      const actualizado: Proveedor = {
+        ...proveedorEditando,
         nombre: nombre.trim(),
         especialidad: especialidad.trim() || undefined,
         contacto: contacto.trim() || undefined,
@@ -90,9 +95,13 @@ function ProveedoresPage() {
         direccion: direccion.trim() || undefined,
         notas: notas.trim() || undefined,
         client_updated_at: ahora,
+      }
+      await db.transaction('rw', db.proveedores, db.outbox, async () => {
+        await db.proveedores.update(proveedorEditando.id, actualizado)
+        await encolar('proveedores', 'upsert', actualizado)
       })
     } else {
-      await db.proveedores.add({
+      const nuevo: Proveedor = {
         id: crypto.randomUUID(),
         nombre: nombre.trim(),
         especialidad: especialidad.trim() || undefined,
@@ -102,18 +111,31 @@ function ProveedoresPage() {
         notas: notas.trim() || undefined,
         deleted_at: null,
         client_updated_at: ahora,
+      }
+      await db.transaction('rw', db.proveedores, db.outbox, async () => {
+        await db.proveedores.add(nuevo)
+        await encolar('proveedores', 'upsert', nuevo)
       })
     }
 
+    void syncOutbox()
     setDialogoAbierto(false)
   }
 
   async function handleEliminar(id: string) {
     if (confirm('¿Deseas eliminar este proveedor del directorio?')) {
-      await db.proveedores.update(id, {
-        deleted_at: new Date().toISOString(),
+      const ahora = new Date().toISOString()
+      await db.transaction('rw', db.proveedores, db.outbox, async () => {
+        const prov = await db.proveedores.get(id)
+        await db.proveedores.update(id, { deleted_at: ahora })
+        if (prov) await encolar('proveedores', 'upsert', { ...prov, deleted_at: ahora })
       })
+      void syncOutbox()
     }
+  }
+
+  if (!supervisa) {
+    return <EmptyState title="Sin acceso" description="Los proveedores los gestiona el ingeniero o el administrador." />
   }
 
   return (
@@ -121,7 +143,7 @@ function ProveedoresPage() {
       {/* Encabezado */}
       <div className="flex flex-wrap items-end justify-between gap-3 border-b pb-3">
         <div>
-          <p className="text-[11px] font-extrabold tracking-[2px] text-orange uppercase">
+          <p className="text-xs font-extrabold tracking-[2px] text-orange uppercase">
             Directorio Logístico
           </p>
           <h1 className="text-2xl font-extrabold tracking-tight text-navy">
@@ -175,7 +197,7 @@ function ProveedoresPage() {
             <Card key={p.id} className="relative flex flex-col justify-between p-4 transition-all hover:border-gray-300">
               <div>
                 <div className="flex items-start justify-between gap-2">
-                  <Badge variant="blue" className="bg-navy/10 text-navy font-bold text-[10px]">
+                  <Badge variant="blue" className="bg-navy/10 text-navy font-bold text-xs">
                     {p.especialidad || 'Suministros Generales'}
                   </Badge>
                   <div className="flex gap-1">
@@ -225,7 +247,7 @@ function ProveedoresPage() {
               </div>
 
               {p.notas && (
-                <div className="mt-3 border-t border-gray-100 pt-2 text-[11px] text-gray-500 italic">
+                <div className="mt-3 border-t border-gray-100 pt-2 text-xs text-gray-500 italic">
                   "{p.notas}"
                 </div>
               )}

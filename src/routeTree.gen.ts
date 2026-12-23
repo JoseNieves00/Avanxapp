@@ -16,7 +16,9 @@ import { Route as CuentaRouteImport } from './routes/cuenta'
 import { Route as DemoDisenoRouteImport } from './routes/demo-diseno'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MaterialesRouteImport } from './routes/materiales'
+import { Route as PrivacidadRouteImport } from './routes/privacidad'
 import { Route as ProveedoresRouteImport } from './routes/proveedores'
+import { Route as TerminosRouteImport } from './routes/terminos'
 import { Route as ObrasIdRouteImport } from './routes/obras/$id'
 import { Route as VTokenRouteImport } from './routes/v/$token'
 
@@ -55,9 +57,19 @@ const MaterialesRoute = MaterialesRouteImport.update({
   path: '/materiales',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrivacidadRoute = PrivacidadRouteImport.update({
+  id: '/privacidad',
+  path: '/privacidad',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProveedoresRoute = ProveedoresRouteImport.update({
   id: '/proveedores',
   path: '/proveedores',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TerminosRoute = TerminosRouteImport.update({
+  id: '/terminos',
+  path: '/terminos',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ObrasIdRoute = ObrasIdRouteImport.update({
@@ -79,7 +91,9 @@ export interface FileRoutesByFullPath {
   '/demo-diseno': typeof DemoDisenoRoute
   '/login': typeof LoginRoute
   '/materiales': typeof MaterialesRoute
+  '/privacidad': typeof PrivacidadRoute
   '/proveedores': typeof ProveedoresRoute
+  '/terminos': typeof TerminosRoute
   '/obras/$id': typeof ObrasIdRoute
   '/v/$token': typeof VTokenRoute
 }
@@ -91,7 +105,9 @@ export interface FileRoutesByTo {
   '/demo-diseno': typeof DemoDisenoRoute
   '/login': typeof LoginRoute
   '/materiales': typeof MaterialesRoute
+  '/privacidad': typeof PrivacidadRoute
   '/proveedores': typeof ProveedoresRoute
+  '/terminos': typeof TerminosRoute
   '/obras/$id': typeof ObrasIdRoute
   '/v/$token': typeof VTokenRoute
 }
@@ -104,7 +120,9 @@ export interface FileRoutesById {
   '/demo-diseno': typeof DemoDisenoRoute
   '/login': typeof LoginRoute
   '/materiales': typeof MaterialesRoute
+  '/privacidad': typeof PrivacidadRoute
   '/proveedores': typeof ProveedoresRoute
+  '/terminos': typeof TerminosRoute
   '/obras/$id': typeof ObrasIdRoute
   '/v/$token': typeof VTokenRoute
 }
@@ -118,7 +136,9 @@ export interface FileRouteTypes {
     | '/demo-diseno'
     | '/login'
     | '/materiales'
+    | '/privacidad'
     | '/proveedores'
+    | '/terminos'
     | '/obras/$id'
     | '/v/$token'
   fileRoutesByTo: FileRoutesByTo
@@ -130,7 +150,9 @@ export interface FileRouteTypes {
     | '/demo-diseno'
     | '/login'
     | '/materiales'
+    | '/privacidad'
     | '/proveedores'
+    | '/terminos'
     | '/obras/$id'
     | '/v/$token'
   id:
@@ -142,7 +164,9 @@ export interface FileRouteTypes {
     | '/demo-diseno'
     | '/login'
     | '/materiales'
+    | '/privacidad'
     | '/proveedores'
+    | '/terminos'
     | '/obras/$id'
     | '/v/$token'
   fileRoutesById: FileRoutesById
@@ -155,7 +179,9 @@ export interface RootRouteChildren {
   DemoDisenoRoute: typeof DemoDisenoRoute
   LoginRoute: typeof LoginRoute
   MaterialesRoute: typeof MaterialesRoute
+  PrivacidadRoute: typeof PrivacidadRoute
   ProveedoresRoute: typeof ProveedoresRoute
+  TerminosRoute: typeof TerminosRoute
   ObrasIdRoute: typeof ObrasIdRoute
   VTokenRoute: typeof VTokenRoute
 }
@@ -211,11 +237,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MaterialesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacidad': {
+      id: '/privacidad'
+      path: '/privacidad'
+      fullPath: '/privacidad'
+      preLoaderRoute: typeof PrivacidadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/proveedores': {
       id: '/proveedores'
       path: '/proveedores'
       fullPath: '/proveedores'
       preLoaderRoute: typeof ProveedoresRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terminos': {
+      id: '/terminos'
+      path: '/terminos'
+      fullPath: '/terminos'
+      preLoaderRoute: typeof TerminosRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/obras/$id': {
@@ -243,7 +283,9 @@ const rootRouteChildren: RootRouteChildren = {
   DemoDisenoRoute: DemoDisenoRoute,
   LoginRoute: LoginRoute,
   MaterialesRoute: MaterialesRoute,
+  PrivacidadRoute: PrivacidadRoute,
   ProveedoresRoute: ProveedoresRoute,
+  TerminosRoute: TerminosRoute,
   ObrasIdRoute: ObrasIdRoute,
   VTokenRoute: VTokenRoute,
 }

@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertMatch, assertNotEquals, assertRejects, assertThrows } from '@std/assert'
-import { generateOwnerToken, generateTempPassword, hashOwnerToken, OWNER_TOKEN_RE, timingSafeEqual } from './crypto.ts'
+import { deriveOwnerToken, generateOwnerToken, generateTempPassword, hashOwnerToken, OWNER_TOKEN_RE, timingSafeEqual } from './crypto.ts'
 import { assertAdmin, parseAdminIds } from './admin.ts'
 import { ApiError } from './errors.ts'
 import { redact } from './log.ts'
@@ -115,4 +115,12 @@ Deno.test('handler: preflight, cabeceras y errores', async () => {
   const limited = await h(new Request('https://f/x', { method: 'POST' }))
   assertEquals(limited.status, 429)
   assertEquals(limited.headers.get('retry-after'), '30')
+})
+
+Deno.test('el enlace del cliente es estable por obra y cambia al rotarlo', async () => {
+  const a = await deriveOwnerToken('obra-1', 1, PEPPER)
+  assertMatch(a, OWNER_TOKEN_RE)
+  assertEquals(a, await deriveOwnerToken('obra-1', 1, PEPPER))
+  assertNotEquals(a, await deriveOwnerToken('obra-1', 2, PEPPER))
+  assertNotEquals(a, await deriveOwnerToken('obra-2', 1, PEPPER))
 })

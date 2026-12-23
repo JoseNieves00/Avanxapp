@@ -1,10 +1,12 @@
-import { useState } from 'react'
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { Eye, EyeOff, LogIn } from 'lucide-react'
 import { Logo } from '@/components/logo'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/input'
+import { mustChangePassword, resolveLoginEmail, useAuthSession } from '@/lib/auth'
+import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 
 export const Route = createFileRoute('/login')({
   component: LoginPage,
@@ -12,20 +14,61 @@ export const Route = createFileRoute('/login')({
 
 function LoginPage() {
   const navigate = useNavigate()
-  const [phone, setPhone] = useState('')
+  const { session, loading: sessionLoading } = useAuthSession()
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  function handleSubmit(event: React.FormEvent) {
+  useEffect(() => {
+    if (sessionLoading || !session) return
+    if (mustChangePassword(session)) {
+      void navigate({ to: '/cambiar-clave', replace: true })
+    } else {
+      void navigate({ to: '/', replace: true })
+    }
+  }, [session, sessionLoading, navigate])
+
+  async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
-    if (!phone.trim() || !password) {
-      setError('Escribe tu teléfono y tu contraseña.')
+
+    if (!isSupabaseConfigured) {
+      setError('Falta configurar Supabase en las variables de entorno.')
       return
     }
+
+    const email = resolveLoginEmail(identifier)
+    if (!email) {
+      setError('Escribe un teléfono colombiano válido o tu correo.')
+      return
+    }
+    if (!password) {
+      setError('Escribe tu contraseña.')
+      return
+    }
+
     setError(null)
-    // TODO(F4): autenticación real contra Supabase Auth.
-    void navigate({ to: '/' })
+    setSubmitting(true)
+    try {
+      const { data, error: authError } = await supabase.auth.signInWithPassword({
+        email,
+        password,
+      })
+
+      if (authError || !data.session) {
+        setError('Teléfono/correo o contraseña incorrectos.')
+        return
+      }
+
+      if (mustChangePassword(data.session)) {
+        void navigate({ to: '/cambiar-clave', replace: true })
+      } else {
+        void navigate({ to: '/', replace: true })
+      }
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -41,20 +84,21 @@ function LoginPage() {
         Entrar a tu cuenta
       </h1>
       <p className="mt-1 mb-6 text-sm text-gray-500">
-        Usa el teléfono con el que te registró el administrador.
+        Usa el teléfono o correo con el que te registró el administrador.
       </p>
 
       <form className="grid gap-4" onSubmit={handleSubmit} noValidate>
-        <Field label="Teléfono" htmlFor="phone">
+        <Field label="Teléfono o correo" htmlFor="phone">
           <Input
             id="phone"
             name="phone"
-            type="tel"
-            inputMode="tel"
-            autoComplete="tel"
-            placeholder="300 000 0000"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
+            type="text"
+            inputMode="email"
+            autoComplete="username"
+            placeholder="300 000 0000 o correo@empresa.com"
+            value={identifier}
+            onChange={(event) => setIdentifier(event.target.value)}
+            disabled={submitting}
           />
         </Field>
 
@@ -69,6 +113,7 @@ function LoginPage() {
               className="pr-12"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
+              disabled={submitting}
             />
             <button
               type="button"
@@ -89,15 +134,26 @@ function LoginPage() {
 
         {error ? <Alert variant="danger" title={error} /> : null}
 
-        <Button type="submit" size="lg">
+        <Button type="submit" size="lg" disabled={submitting}>
           <LogIn className="size-5" aria-hidden="true" />
-          Entrar
+          {submitting ? 'Entrando...' : 'Entrar'}
         </Button>
       </form>
 
       <p className="mt-6 text-center text-xs text-gray-500">
         ¿No puedes entrar? Pídele al administrador que restablezca tu
         contraseña.
+      </p>
+      <p className="mt-3 text-center text-xs text-gray-400">
+        Al ingresar aceptas los{' '}
+        <Link to="/terminos" className="underline hover:text-navy">
+          Términos
+        </Link>{' '}
+        y la{' '}
+        <Link to="/privacidad" className="underline hover:text-navy">
+          Política de Datos (Ley 1581)
+        </Link>
+        .
       </p>
     </div>
   )

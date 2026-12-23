@@ -1,325 +1,396 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Check, Mic, MicOff, Sparkles, X } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { Camera, Check, ImagePlus, Mic, MicOff, Plus, Sparkles, Trash2, X } from 'lucide-react'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
-import { db, type DiarioEntrada, type Etapa } from '@/lib/db'
+import type { DiarioEntrada, Etapa } from '@/lib/db'
+import { comprimirFoto } from '@/lib/fotos'
 import { estructurarReporteConGroq, transcribirAudioConGroq } from '@/lib/groq'
+import { guardarReporte, sumarAvance } from '@/lib/reportes'
+import { usePermisos } from '@/lib/rol'
+import { syncOutbox } from '@/lib/sync'
 
 interface ReporteRapidoDialogProps {
   open: boolean
   onClose: () => void
   obraId: string
   etapas: Etapa[]
-  onSaved?: () => void
 }
 
-export function ReporteRapidoDialog({
-  open,
-  onClose,
-  obraId,
-  etapas,
-  onSaved,
-}: ReporteRapidoDialogProps) {
+/** Se monta de cero en cada apertura para no arrastrar el reporte anterior. */
+export function ReporteRapidoDialog(props: ReporteRapidoDialogProps) {
+  return props.open ? <Formulario {...props} /> : null
+}
+
+interface Fila {
+  clave: string
+  etapaId: string
+  cantidad: string
+}
+
+const nuevaFila = (etapaId: string): Fila => ({ clave: crypto.randomUUID(), etapaId, cantidad: '' })
+
+const CLIMAS = [
+  ['soleado', 'Soleado'],
+  ['nublado', 'Nublado'],
+  ['lluvia', 'Lluvia'],
+] as const
+
+const claseSelect = 'h-12 w-full rounded-sm border border-gray-300 bg-white px-3 text-sm text-navy'
+
+function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
+  const { supervisa } = usePermisos()
+  const [filas, setFilas] = useState<Fila[]>(() => [nuevaFila('')])
+  const [nota, setNota] = useState('')
+  const [resumenCliente, setResumenCliente] = useState('')
+  const [personal, setPersonal] = useState('')
+  const [clima, setClima] = useState<NonNullable<DiarioEntrada['clima']> | ''>('')
+  const [fotos, setFotos] = useState<{ id: string; url: string; blob: Blob }[]>([])
   const [grabando, setGrabando] = useState(false)
   const [segundos, setSegundos] = useState(0)
-  const [procesandoIA, setProcesandoIA] = useState(false)
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
-  const audioChunksRef = useRef<Blob[]>([])
-  const timerRef = useRef<number | null>(null)
+  const [procesando, setProcesando] = useState(false)
+  const [guardando, setGuardando] = useState(false)
+  const [guardado, setGuardado] = useState(false)
+  const [aviso, setAviso] = useState<string | null>(null)
+  const grabadora = useRef<MediaRecorder | null>(null)
+  const urls = useRef<string[]>([])
 
-  const [etapaSeleccionadaId, setEtapaSeleccionadaId] = useState<string>(etapas[0]?.id ?? '')
-  const [cantidadReportada, setCantidadReportada] = useState<number>(0)
-  const [notaTecnica, setNotaTecnica] = useState('')
-  const [resumenCliente, setResumenCliente] = useState('')
-  const [personalActivo, setPersonalActivo] = useState<number>(0)
-  const [clima, setClima] = useState<'soleado' | 'lluvia' | 'nublado'>('soleado')
-  const [fotos, setFotos] = useState<{ id: string; url: string; blob: Blob }[]>([])
-  const [audioBlobGuardado, setAudioBlobGuardado] = useState<Blob | null>(null)
-
-  const etapaActual = etapas.find((e) => e.id === etapaSeleccionadaId)
-
-  const cantidadTotal = etapaActual?.cantidad_total || 100
-  const cantidadAcumuladaPrevia = etapaActual?.cantidad_acumulada || 0
-  const nuevaCantidadAcumulada = cantidadAcumuladaPrevia + Number(cantidadReportada || 0)
-  const nuevoPorcentajeCalculado = Math.min(
-    100,
-    Math.round((nuevaCantidadAcumulada / cantidadTotal) * 1000) / 10,
-  )
+  useEffect(() => () => urls.current.forEach((url) => URL.revokeObjectURL(url)), [])
 
   useEffect(() => {
-    if (etapas.length > 0 && !etapaSeleccionadaId) {
-      setEtapaSeleccionadaId(etapas[0].id)
-    }
-  }, [etapas, etapaSeleccionadaId])
-
-  useEffect(() => {
-    if (grabando) {
-      timerRef.current = window.setInterval(() => {
-        setSegundos((s) => s + 1)
-      }, 1000)
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current)
-      setSegundos(0)
-    }
-    return () => {
-      if (timerRef.current) clearInterval(timerRef.current)
-    }
+    if (!grabando) return
+    setSegundos(0)
+    const reloj = window.setInterval(() => setSegundos((s) => s + 1), 1000)
+    return () => window.clearInterval(reloj)
   }, [grabando])
 
-  async function toggleGrabacion() {
-    if (grabando) {
-      mediaRecorderRef.current?.stop()
-      setGrabando(false)
-    } else {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        const mediaRecorder = new MediaRecorder(stream)
-        mediaRecorderRef.current = mediaRecorder
-        audioChunksRef.current = []
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data)
-        }
-
-        mediaRecorder.onstop = async () => {
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
-          setAudioBlobGuardado(audioBlob)
-          stream.getTracks().forEach((track) => track.stop())
-          await procesarConGroq(audioBlob)
-        }
-
-        mediaRecorder.start()
-        setGrabando(true)
-      } catch (err) {
-        console.error('Error micrófono:', err)
-        alert('No se pudo acceder al micrófono. Puedes escribir el reporte manualmente.')
+  // Si se cierra mientras graba, se suelta el micrófono.
+  useEffect(
+    () => () => {
+      const actual = grabadora.current
+      if (actual && actual.state !== 'inactive') {
+        actual.onstop = null
+        actual.stop()
+        actual.stream.getTracks().forEach((t) => t.stop())
       }
+    },
+    [],
+  )
+
+  const avances = filas
+    .map((f) => ({ etapaId: f.etapaId, cantidad: parseFloat(f.cantidad) || 0 }))
+    .filter((a) => a.etapaId && a.cantidad > 0)
+  const vacio = !avances.length && !nota.trim() && !fotos.length
+
+  async function alternarGrabacion() {
+    if (grabando) {
+      grabadora.current?.stop()
+      setGrabando(false)
+      return
+    }
+    setAviso(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      const trozos: Blob[] = []
+      grabadora.current = recorder
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) trozos.push(e.data)
+      }
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        void procesarAudio(new Blob(trozos, { type: recorder.mimeType || 'audio/webm' }))
+      }
+      recorder.start()
+      setGrabando(true)
+    } catch {
+      setAviso('No se pudo usar el micrófono. Escribe el reporte.')
     }
   }
 
-  async function procesarConGroq(audioBlob: Blob) {
-    setProcesandoIA(true)
+  async function procesarAudio(audio: Blob) {
+    setProcesando(true)
+    let texto = ''
     try {
-      const texto = await transcribirAudioConGroq(audioBlob)
-      const estructurado = await estructurarReporteConGroq(
+      texto = await transcribirAudioConGroq(audio)
+      const datos = await estructurarReporteConGroq(
         texto,
-        etapas.map((e) => ({
-          id: e.id,
-          nombre: e.nombre,
-          unidad_medida: e.unidad_medida,
-          cantidad_total: e.cantidad_total,
-          cantidad_acumulada: e.cantidad_acumulada,
+        etapas.map(({ id, nombre, unidad_medida, cantidad_total, cantidad_acumulada }) => ({
+          id,
+          nombre,
+          unidad_medida,
+          cantidad_total,
+          cantidad_acumulada,
         })),
       )
-
-      if (estructurado.etapa_id) setEtapaSeleccionadaId(estructurado.etapa_id)
-      if (estructurado.cantidad_reportada > 0) setCantidadReportada(estructurado.cantidad_reportada)
-      setNotaTecnica(estructurado.nota_tecnica || texto)
-      setResumenCliente(estructurado.resumen_cliente || '')
-      if (estructurado.personal_activo) setPersonalActivo(estructurado.personal_activo)
-      if (estructurado.clima) setClima(estructurado.clima)
-    } catch (err) {
-      console.error('Error Groq:', err)
-    } finally {
-      setProcesandoIA(false)
-    }
-  }
-
-  function handleFoto(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const url = URL.createObjectURL(file)
-    setFotos((prev) => [...prev, { id: crypto.randomUUID(), url, blob: file }])
-  }
-
-  async function handleGuardar() {
-    if (!etapaSeleccionadaId) return
-    const ahora = new Date().toISOString()
-    const entradaId = crypto.randomUUID()
-
-    const nuevaEntrada: DiarioEntrada = {
-      id: entradaId,
-      obra_id: obraId,
-      etapa_id: etapaSeleccionadaId,
-      tipo: 'avance',
-      cantidad_reportada: Number(cantidadReportada || 0),
-      porcentaje_calculado: nuevoPorcentajeCalculado,
-      nota_tecnica: notaTecnica || 'Avance de obra registrado.',
-      resumen_cliente_ia: resumenCliente || null,
-      audio_blob: audioBlobGuardado,
-      clima,
-      personal_activo: personalActivo,
-      captured_at: ahora,
-      created_at: ahora,
-    }
-
-    await db.transaction('rw', db.diario_entradas, db.etapas, db.outbox, async () => {
-      await db.diario_entradas.add(nuevaEntrada)
-      if (etapaActual) {
-        await db.etapas.update(etapaSeleccionadaId, {
-          cantidad_acumulada: nuevaCantidadAcumulada,
-          porcentaje: nuevoPorcentajeCalculado,
-          estado: nuevoPorcentajeCalculado >= 100 ? 'completada' : 'en_progreso',
-          client_updated_at: ahora,
-        })
+      if (datos.avances.length) {
+        setFilas(
+          datos.avances.map((a) => ({
+            ...nuevaFila(a.etapa_id),
+            cantidad: a.cantidad_reportada ? String(a.cantidad_reportada) : '',
+          })),
+        )
       }
-      await db.outbox.add({
-        table: 'diario_obra_entradas',
-        op: 'insert',
-        row: { ...nuevaEntrada },
-        attempts: 0,
-        lastError: null,
-        createdAt: ahora,
-      })
-    })
+      setNota([datos.nota_tecnica, datos.incidencia && `Novedad: ${datos.incidencia}`].filter(Boolean).join('\n'))
+      setResumenCliente(datos.resumen_cliente)
+      if (datos.personal_activo) setPersonal(String(datos.personal_activo))
+      if (datos.clima) setClima(datos.clima)
+      setAviso('Revisa las fases y cantidades antes de guardar.')
+    } catch (err) {
+      // Lo dictado no se pierde si solo falla la organización por IA.
+      if (texto) setNota(texto)
+      setAviso(err instanceof Error ? err.message : 'No se pudo procesar el audio. Escribe el reporte.')
+    } finally {
+      setProcesando(false)
+    }
+  }
 
-    onSaved?.()
-    onClose()
+  async function agregarFotos(e: React.ChangeEvent<HTMLInputElement>) {
+    const archivos = Array.from(e.target.files ?? [])
+    e.target.value = ''
+    for (const archivo of archivos) {
+      const blob = await comprimirFoto(archivo)
+      const url = URL.createObjectURL(blob)
+      urls.current.push(url)
+      setFotos((prev) => [...prev, { id: crypto.randomUUID(), url, blob }])
+    }
+  }
+
+  async function guardar() {
+    const excedidas = avances.flatMap((a) => {
+      const etapa = etapas.find((e) => e.id === a.etapaId)
+      const total = (etapa?.cantidad_acumulada || 0) + a.cantidad
+      return etapa && total > etapa.cantidad_total
+        ? [`${etapa.nombre}: quedaría en ${total} de ${etapa.cantidad_total} ${etapa.unidad_medida}`]
+        : []
+    })
+    if (excedidas.length && !confirm(`La cantidad supera la meta.\n\n${excedidas.join('\n')}\n\n¿Guardar así?`)) {
+      return
+    }
+
+    setGuardando(true)
+    try {
+      await guardarReporte({
+        obraId,
+        avances,
+        nota,
+        resumenCliente,
+        clima: clima || null,
+        personal: parseInt(personal, 10) || 0,
+        fotos,
+        aprobado: supervisa,
+      })
+      void syncOutbox()
+      setGuardado(true)
+    } catch {
+      setAviso('No se pudo guardar en el teléfono. Revisa el espacio disponible e intenta de nuevo.')
+    } finally {
+      setGuardando(false)
+    }
+  }
+
+  if (guardado) {
+    return (
+      <Dialog open onClose={onClose} title="Guardado en el teléfono">
+        <p className="text-sm text-gray-600">
+          Se enviará solo cuando haya señal; el contador de arriba llega a cero cuando ya salió.
+          {supervisa ? '' : ' Un ingeniero debe aprobarlo antes de que sume al avance.'}
+        </p>
+        <Button className="mt-4 w-full" onClick={onClose}>
+          Listo
+        </Button>
+      </Dialog>
+    )
   }
 
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="Registrar Informe Semanal de Avance"
-      description="Toca el micrófono para dictar el avance de la semana o ingresa las cantidades directamente."
-    >
-      <div className="grid gap-3">
-        {/* Micrófono Groq */}
+    <Dialog open onClose={onClose} title="¿Qué se hizo hoy?" description="Dicta todo junto o llena los campos.">
+      <div className="grid gap-4">
         <div className="rounded-md border border-orange/20 bg-orange/5 p-3 text-center">
-          <p className="text-xs font-semibold text-gray-700">
-            {grabando
-              ? `Grabando... ${segundos}s (Toca para terminar)`
-              : procesandoIA
-                ? 'Analizando informe semanal y calculando avance...'
-                : 'Dicta el avance de la semana (ej. "Avanzamos 25 m² de pañete y se dejaron listos los puntos eléctricos")'}
-          </p>
-
-          <div className="mt-2 flex justify-center">
-            <button
-              type="button"
-              onClick={toggleGrabacion}
-              disabled={procesandoIA}
-              className={`flex size-14 items-center justify-center rounded-full shadow-md transition-all ${
-                grabando
-                  ? 'animate-pulse bg-red-600 text-white ring-4 ring-red-200'
-                  : procesandoIA
-                    ? 'bg-gray-300 text-gray-500'
-                    : 'bg-orange text-white hover:brightness-95'
-              }`}
-            >
-              {grabando ? <MicOff className="size-6" /> : <Mic className="size-6" />}
-            </button>
-          </div>
-        </div>
-
-        {/* Selección de Fase */}
-        <Field label="Fase / Hito a Reportar" htmlFor="etapa">
-          <select
-            id="etapa"
-            value={etapaSeleccionadaId}
-            onChange={(e) => setEtapaSeleccionadaId(e.target.value)}
-            className="w-full rounded-sm border border-gray-300 bg-white p-2 text-sm font-semibold text-navy"
+          <button
+            type="button"
+            onClick={alternarGrabacion}
+            disabled={procesando}
+            aria-label={grabando ? 'Terminar grabación' : 'Grabar reporte'}
+            className={`mx-auto flex size-16 items-center justify-center rounded-full text-white shadow-md disabled:bg-gray-300 ${
+              grabando ? 'animate-pulse bg-red-600' : 'bg-orange'
+            }`}
           >
-            {etapas.map((etapa) => (
-              <option key={etapa.id} value={etapa.id}>
-                {etapa.nombre} (Meta: {etapa.cantidad_total} {etapa.unidad_medida})
-              </option>
-            ))}
-          </select>
-        </Field>
-
-        {/* Medición Cuantitativa */}
-        <div className="rounded-sm border border-gray-100 bg-gray-50 p-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-bold text-gray-700">
-              Cantidad Ejecutada en la Semana ({etapaActual?.unidad_medida || 'm2'})
-            </span>
-            <Badge variant="blue" className="bg-navy text-white text-[10px]">
-              Meta: {cantidadTotal} {etapaActual?.unidad_medida || 'm2'}
-            </Badge>
-          </div>
-
-          <div className="mt-1.5 flex items-center gap-3">
-            <Input
-              type="number"
-              step="0.1"
-              min="0"
-              value={cantidadReportada || ''}
-              onChange={(e) => setCantidadReportada(parseFloat(e.target.value) || 0)}
-              placeholder="Ej. 25"
-              className="text-base font-bold text-navy"
-            />
-            <div className="min-w-24 text-right">
-              <span className="text-[10px] text-gray-500">Nuevo Avance:</span>
-              <p className="text-lg font-extrabold text-success">
-                {nuevoPorcentajeCalculado}%
-              </p>
-            </div>
-          </div>
+            {grabando ? <MicOff className="size-7" /> : <Mic className="size-7" />}
+          </button>
+          <p className="mt-2 text-sm text-gray-700" aria-live="polite">
+            {grabando
+              ? `Grabando ${segundos}s. Toca para terminar.`
+              : procesando
+                ? 'Organizando el reporte…'
+                : 'Ejemplo: “25 metros de pañete y 4 puntos eléctricos”.'}
+          </p>
         </div>
 
-        {/* Fotos */}
+        {aviso && <Alert variant="warning" title={aviso} />}
+
+        <div className="grid gap-2">
+          <span className="text-xs font-bold text-gray-700">Avance por fase</span>
+          {filas.map((fila) => {
+            const etapa = etapas.find((e) => e.id === fila.etapaId)
+            const cantidad = parseFloat(fila.cantidad) || 0
+            const cambiar = (cambios: Partial<Fila>) =>
+              setFilas((prev) => prev.map((f) => (f.clave === fila.clave ? { ...f, ...cambios } : f)))
+            return (
+              <div key={fila.clave} className="grid gap-2 rounded-sm border border-gray-200 bg-gray-50 p-2">
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Fase"
+                    value={fila.etapaId}
+                    onChange={(e) => cambiar({ etapaId: e.target.value })}
+                    className={claseSelect}
+                  >
+                    <option value="">Elige la fase…</option>
+                    {etapas.map((e) => (
+                      <option key={e.id} value={e.id}>
+                        {e.nombre}
+                      </option>
+                    ))}
+                  </select>
+                  {filas.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label="Quitar fase"
+                      onClick={() => setFilas((prev) => prev.filter((f) => f.clave !== fila.clave))}
+                      className="grid size-12 shrink-0 place-items-center text-gray-500"
+                    >
+                      <Trash2 className="size-5" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.1"
+                    aria-label="Cantidad ejecutada"
+                    placeholder={etapa ? `Cantidad en ${etapa.unidad_medida}` : 'Cantidad'}
+                    value={fila.cantidad}
+                    onChange={(e) => cambiar({ cantidad: e.target.value })}
+                  />
+                  {etapa && (
+                    <p
+                      className={`shrink-0 text-right text-xs ${
+                        (etapa.cantidad_acumulada || 0) + cantidad > etapa.cantidad_total
+                          ? 'font-bold text-danger'
+                          : 'text-gray-600'
+                      }`}
+                    >
+                      Meta {etapa.cantidad_total} {etapa.unidad_medida}
+                      <br />
+                      Quedaría en {sumarAvance(etapa, cantidad).porcentaje}%
+                    </p>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+          <Button variant="ghost" onClick={() => setFilas((prev) => [...prev, nuevaFila('')])}>
+            <Plus className="size-4" /> Otra fase
+          </Button>
+        </div>
+
         <div>
-          <label className="text-xs font-bold text-gray-700">Fotos de Evidencia</label>
+          <span className="text-xs font-bold text-gray-700">Fotos</span>
           <div className="mt-1 flex flex-wrap gap-2">
-            {fotos.map((foto, index) => (
-              <div key={foto.id} className="relative size-14 overflow-hidden rounded-sm border">
-                <img src={foto.url} alt={`Evidencia ${index}`} className="size-full object-cover" />
+            {fotos.map((foto, i) => (
+              <div key={foto.id} className="relative size-20 overflow-hidden rounded-sm border">
+                <img src={foto.url} alt={`Foto ${i + 1}`} className="size-full object-cover" />
                 <button
                   type="button"
-                  onClick={() => setFotos(fotos.filter((f) => f.id !== foto.id))}
-                  className="absolute top-0 right-0 bg-black/60 p-0.5 text-white"
+                  aria-label={`Quitar foto ${i + 1}`}
+                  onClick={() => setFotos((prev) => prev.filter((f) => f.id !== foto.id))}
+                  className="absolute top-0 right-0 bg-black/60 p-1 text-white"
                 >
-                  <X className="size-3" />
+                  <X className="size-4" />
                 </button>
               </div>
             ))}
-
-            <label className="flex size-14 cursor-pointer flex-col items-center justify-center rounded-sm border-2 border-dashed border-gray-300 bg-gray-50 text-gray-500 hover:bg-gray-100">
-              <Camera className="size-5 text-gray-400" />
-              <span className="text-[9px] font-bold">Foto</span>
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={handleFoto}
-              />
-            </label>
+            {[
+              { texto: 'Cámara', Icono: Camera, camara: true },
+              { texto: 'Galería', Icono: ImagePlus, camara: false },
+            ].map(({ texto, Icono, camara }) => (
+              <label
+                key={texto}
+                className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-sm border-2 border-dashed border-gray-300 bg-gray-50 text-xs font-bold text-gray-600"
+              >
+                <Icono className="size-6" />
+                {texto}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture={camara ? 'environment' : undefined}
+                  multiple={!camara}
+                  className="sr-only"
+                  onChange={agregarFotos}
+                />
+              </label>
+            ))}
           </div>
         </div>
 
-        {/* Nota Técnica */}
-        <Field label="Nota Técnica (Libro de Obra)" htmlFor="nota">
+        <Field label="Nota de obra" htmlFor="rep-nota">
           <textarea
-            id="nota"
-            rows={2}
-            value={notaTecnica}
-            onChange={(e) => setNotaTecnica(e.target.value)}
-            placeholder="Detalles técnicos..."
-            className="w-full rounded-sm border border-gray-300 p-1.5 text-xs text-gray-800"
+            id="rep-nota"
+            rows={3}
+            value={nota}
+            onChange={(e) => setNota(e.target.value)}
+            placeholder="Qué se hizo, problemas, pendientes…"
+            className="w-full rounded-sm border border-gray-300 p-2 text-base text-gray-800"
           />
         </Field>
 
-        {/* Resumen para el Cliente */}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Clima" htmlFor="rep-clima">
+            <select id="rep-clima" value={clima} onChange={(e) => setClima(e.target.value as typeof clima)} className={claseSelect}>
+              <option value="">Sin indicar</option>
+              {CLIMAS.map(([valor, texto]) => (
+                <option key={valor} value={valor}>
+                  {texto}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Personas en obra" htmlFor="rep-personal">
+            <Input
+              id="rep-personal"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              value={personal}
+              onChange={(e) => setPersonal(e.target.value)}
+            />
+          </Field>
+        </div>
+
         {resumenCliente && (
-          <div className="rounded-sm border border-blue-100 bg-blue-50/60 p-2 text-xs">
-            <div className="flex items-center gap-1 font-bold text-blue-900">
-              <Sparkles className="size-3 text-orange" /> Para el Portal del Cliente:
+          <Field label="Texto para el cliente" htmlFor="rep-resumen" hint="Lo redactó la IA. Corrígelo si hace falta.">
+            <div className="flex gap-2">
+              <Sparkles className="mt-2 size-4 shrink-0 text-orange" />
+              <textarea
+                id="rep-resumen"
+                rows={3}
+                value={resumenCliente}
+                onChange={(e) => setResumenCliente(e.target.value)}
+                className="w-full rounded-sm border border-gray-300 p-2 text-sm text-gray-800"
+              />
             </div>
-            <p className="mt-1 text-blue-950 italic">"{resumenCliente}"</p>
-          </div>
+          </Field>
         )}
 
-        <div className="mt-2 flex gap-2">
+        <div className="flex gap-2">
           <Button variant="outline" className="w-1/3" onClick={onClose}>
             Cancelar
           </Button>
-          <Button className="w-2/3 bg-navy text-white hover:bg-navy-hover" onClick={handleGuardar}>
-            <Check className="mr-1.5 size-4" /> Guardar
+          <Button className="w-2/3" disabled={vacio || guardando || grabando || procesando} onClick={guardar}>
+            <Check className="size-4" /> {guardando ? 'Guardando…' : 'Guardar'}
           </Button>
         </div>
       </div>

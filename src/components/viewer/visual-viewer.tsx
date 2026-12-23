@@ -9,21 +9,18 @@ import type { ModeloVisualTipo } from '@/lib/db'
 
 interface VisualViewerProps {
   tipo: ModeloVisualTipo
-  url?: string | null
+  url: string
   titulo?: string
-  altRenders?: string[]
 }
 
 export function VisualViewer({
   tipo,
   url,
   titulo = 'Diseño del Proyecto',
-  altRenders = [],
 }: VisualViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [cargando, setCargando] = useState(true)
-  const [, setError] = useState<string | null>(null)
-  const [indiceRender, setIndiceRender] = useState(0)
+  const [error, setError] = useState<string | null>(null)
   const [modoPantallaCompleta, setModoPantallaCompleta] = useState(false)
 
   // --------------------------------------------------------------------------
@@ -82,12 +79,8 @@ export function VisualViewer({
       geometry.scale(-1, 1, 1)
 
       const textureLoader = new THREE.TextureLoader()
-      const textureUrl =
-        url ||
-        'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?q=80&w=2000&auto=format&fit=crop'
-
       textureLoader.load(
-        textureUrl,
+        url,
         (texture) => {
           texture.colorSpace = THREE.SRGBColorSpace
           const material = new THREE.MeshBasicMaterial({ map: texture })
@@ -116,40 +109,33 @@ export function VisualViewer({
       dirLight.position.set(5, 10, 7)
       scene.add(dirLight)
 
-      if (url) {
-        const loader = new GLTFLoader()
-        loader.load(
-          url,
-          (gltf) => {
-            const model = gltf.scene
-            // Centrar el modelo automáticamente
-            const box = new THREE.Box3().setFromObject(model)
-            const center = box.getCenter(new THREE.Vector3())
-            const size = box.getSize(new THREE.Vector3())
-            model.position.sub(center)
+      const loader = new GLTFLoader()
+      loader.load(
+        url,
+        (gltf) => {
+          const model = gltf.scene
+          // Centrar el modelo automáticamente
+          const box = new THREE.Box3().setFromObject(model)
+          const center = box.getCenter(new THREE.Vector3())
+          const size = box.getSize(new THREE.Vector3())
+          model.position.sub(center)
 
-            scene.add(model)
+          scene.add(model)
 
-            // Ajustar cámara a la escala del modelo
-            const maxDim = Math.max(size.x, size.y, size.z)
-            camera.position.set(maxDim * 1.5, maxDim * 1.2, maxDim * 1.5)
-            controls.target.set(0, 0, 0)
-            controls.update()
+          // Ajustar cámara a la escala del modelo
+          const maxDim = Math.max(size.x, size.y, size.z)
+          camera.position.set(maxDim * 1.5, maxDim * 1.2, maxDim * 1.5)
+          controls.target.set(0, 0, 0)
+          controls.update()
 
-            setCargando(false)
-          },
-          undefined,
-          () => {
-            // Fallback elegante si el archivo .glb falla o es una maqueta
-            crearModeloMaqueta(scene)
-            setCargando(false)
-          },
-        )
-      } else {
-        // Modelo 3D maqueta conceptual de obra para demostración
-        crearModeloMaqueta(scene)
-        setCargando(false)
-      }
+          setCargando(false)
+        },
+        undefined,
+        () => {
+          setError('No se pudo cargar el modelo 3D.')
+          setCargando(false)
+        },
+      )
     }
 
     // Bucle de animación
@@ -176,45 +162,6 @@ export function VisualViewer({
       if (container) container.innerHTML = ''
     }
   }, [tipo, url])
-
-  // Maqueta 3D conceptual de arquitectura por defecto si no hay archivo subido aún
-  function crearModeloMaqueta(scene: THREE.Scene) {
-    const group = new THREE.Group()
-
-    // Losa de piso
-    const floorGeo = new THREE.BoxGeometry(8, 0.3, 6)
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.8 })
-    const floor = new THREE.Mesh(floorGeo, floorMat)
-    group.add(floor)
-
-    // Muros perimetrales
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x0b2d5b, roughness: 0.5 })
-    const wall1 = new THREE.Mesh(new THREE.BoxGeometry(8, 2.5, 0.2), wallMat)
-    wall1.position.set(0, 1.3, -2.9)
-    group.add(wall1)
-
-    const wall2 = new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.5, 6), wallMat)
-    wall2.position.set(-3.9, 1.3, 0)
-    group.add(wall2)
-
-    // Columnas de concreto
-    const colMat = new THREE.MeshStandardMaterial({ color: 0xff6600, roughness: 0.6 })
-    for (const [x, z] of [
-      [3.8, 2.8],
-      [3.8, -2.8],
-      [-3.8, 2.8],
-      [-3.8, -2.8],
-    ]) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.4, 2.6, 0.4), colMat)
-      col.position.set(x, 1.3, z)
-      group.add(col)
-    }
-
-    scene.add(group)
-  }
-
-  // Si el tipo es 'renders_planos' o no hay 3D
-  const todosLosRenders = url ? [url, ...altRenders] : altRenders
 
   return (
     <div
@@ -256,7 +203,9 @@ export function VisualViewer({
       </div>
 
       {/* Contenedor Three.js para 3D / 360 */}
-      {tipo === '3d_glb' || tipo === 'render_360' ? (
+      {error ? (
+        <p className="grid size-full place-items-center px-4 text-center text-sm text-gray-300">{error}</p>
+      ) : tipo === '3d_glb' || tipo === 'render_360' ? (
         <>
           <div ref={containerRef} className="size-full cursor-grab active:cursor-grabbing" />
           {cargando && (
@@ -266,7 +215,7 @@ export function VisualViewer({
             </div>
           )}
           <div className="absolute inset-x-0 bottom-2 text-center pointer-events-none">
-            <span className="rounded-full bg-black/60 px-3 py-1 text-[11px] text-gray-300 backdrop-blur-xs">
+            <span className="rounded-full bg-black/60 px-3 py-1 text-xs text-gray-300 backdrop-blur-xs">
               {tipo === '3d_glb'
                 ? 'Arrastra para rotar · Pellizca o rueda para zoom'
                 : 'Arrastra con el dedo para mirar 360°'}
@@ -274,35 +223,8 @@ export function VisualViewer({
           </div>
         </>
       ) : (
-        /* Modo Galería de Renders Planos */
-        <div className="relative flex size-full items-center justify-center bg-gray-950">
-          {todosLosRenders.length > 0 ? (
-            <img
-              src={todosLosRenders[indiceRender]}
-              alt={`Render ${indiceRender + 1}`}
-              className="max-h-full max-w-full object-contain"
-            />
-          ) : (
-            <div className="flex flex-col items-center justify-center text-gray-400">
-              <ImageIcon className="size-12 opacity-40" />
-              <p className="mt-2 text-xs">Sin renders cargados aún</p>
-            </div>
-          )}
-
-          {todosLosRenders.length > 1 && (
-            <div className="absolute bottom-3 flex gap-1.5">
-              {todosLosRenders.map((_, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => setIndiceRender(i)}
-                  className={`size-2.5 rounded-full transition-all ${
-                    i === indiceRender ? 'w-6 bg-orange' : 'bg-white/40'
-                  }`}
-                />
-              ))}
-            </div>
-          )}
+        <div className="flex size-full items-center justify-center bg-gray-950">
+          <img src={url} alt={titulo} className="max-h-full max-w-full object-contain" />
         </div>
       )}
     </div>

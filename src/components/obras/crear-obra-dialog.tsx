@@ -11,23 +11,31 @@ import {
   UploadCloud,
   Wrench,
 } from 'lucide-react'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
 import type { ModeloVisualTipo, Obra, TipoProyecto } from '@/lib/db'
+import { fechaBogota } from '@/lib/materiales'
 import {
+  agregarConPeso,
   crearObra,
   formatearPresupuestoCOP,
   parsearFasesCSV,
   PLANTILLA_ACABADOS,
   PLANTILLA_ADECUACIONES,
   PLANTILLA_COCINA_PREMIUM,
+  PLANTILLA_METALISTERIA,
   PLANTILLA_OBRA_NUEVA,
   PLANTILLA_REMODELACION,
+  repartirPesos,
   validarNuevaObra,
   type EtapaPlantilla,
   type PlantillaPersonalizada,
 } from '@/lib/obras'
+
+/** El archivo de diseño viaja dentro de la obra, así que no puede ser grande. */
+const MAX_DISENO_BYTES = 2 * 1024 * 1024
 
 export function CrearObraDialog({
   open,
@@ -45,6 +53,8 @@ export function CrearObraDialog({
   const [clienteTelefono, setClienteTelefono] = useState('')
   const [direccion, setDireccion] = useState('')
   const [presupuesto, setPresupuesto] = useState('')
+  const [fechaInicio, setFechaInicio] = useState('')
+  const [fechaFin, setFechaFin] = useState('')
   const [modeloVisualTipo, setModeloVisualTipo] = useState<ModeloVisualTipo>('3d_glb')
   const [modeloVisualUrl, setModeloVisualUrl] = useState('')
   const [archivoNombre, setArchivoNombre] = useState('')
@@ -74,6 +84,9 @@ export function CrearObraDialog({
       setClienteTelefono('')
       setDireccion('')
       setPresupuesto('')
+      setFechaInicio(fechaBogota())
+      setFechaFin('')
+      setModeloVisualTipo('3d_glb')
       setModeloVisualUrl('')
       setArchivoNombre('')
       
@@ -85,7 +98,9 @@ export function CrearObraDialog({
           if (Array.isArray(parsed) && parsed.length > 0) {
             setPlantillasGuardadas(parsed)
           }
-        } catch {}
+        } catch {
+          // Ignorar JSON inválido en localStorage
+        }
       }
 
       // Tomar especialidad de la empresa si existe en localStorage
@@ -124,27 +139,23 @@ export function CrearObraDialog({
     }
   }
 
-  function handleArchivoSeleccionado(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
+  function cargarArchivo(file: File | undefined) {
     if (!file) return
+    if (file.size > MAX_DISENO_BYTES) {
+      setErrores({ archivo: 'El archivo pesa más de 2 MB. Súbelo comprimido o déjalo sin diseño.' })
+      return
+    }
+    setErrores({})
     setArchivoNombre(file.name)
 
     // Detectar tipo según extensión
     const ext = file.name.split('.').pop()?.toLowerCase()
-    if (ext === 'glb' || ext === 'gltf') {
-      setModeloVisualTipo('3d_glb')
-    } else if (ext === 'jpg' || ext === 'jpeg' || ext === 'png') {
-      if (modeloVisualTipo !== 'render_360') {
-        setModeloVisualTipo('renders_planos')
-      }
-    }
+    if (ext === 'glb' || ext === 'gltf') setModeloVisualTipo('3d_glb')
+    else if (modeloVisualTipo !== 'render_360') setModeloVisualTipo('renders_planos')
 
-    // Convertir a Data URL para almacenamiento y visualización inmediata sin romper offline
     const reader = new FileReader()
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setModeloVisualUrl(reader.result)
-      }
+      if (typeof reader.result === 'string') setModeloVisualUrl(reader.result)
     }
     reader.readAsDataURL(file)
   }
@@ -153,7 +164,7 @@ export function CrearObraDialog({
     if (!csvTexto.trim()) return
     const fases = parsearFasesCSV(csvTexto)
     if (fases.length > 0) {
-      setEtapas(fases)
+      setEtapas(repartirPesos(fases))
       setMostrandoCsv(false)
       setCsvTexto('')
     } else {
@@ -163,20 +174,19 @@ export function CrearObraDialog({
 
   function agregarFaseManual() {
     if (!nuevaFaseNombre.trim()) return
-    setEtapas((prev) => [
-      ...prev,
-      {
+    setEtapas((prev) =>
+      agregarConPeso(prev, {
         nombre: nuevaFaseNombre.trim(),
         cantidad_total: parseFloat(nuevaFaseCantidad) || 100,
         unidad_medida: nuevaFaseUnidad || 'm2',
-        peso: Math.round(100 / (prev.length + 1)),
-      },
-    ])
+        peso: 0,
+      }),
+    )
     setNuevaFaseNombre('')
   }
 
   function quitarFase(index: number) {
-    setEtapas((prev) => prev.filter((_, i) => i !== index))
+    setEtapas((prev) => repartirPesos(prev.filter((_, i) => i !== index)))
   }
 
   async function handleGuardar() {
@@ -186,6 +196,8 @@ export function CrearObraDialog({
       cliente_nombre: clienteNombre,
       cliente_telefono: clienteTelefono,
       direccion,
+      fecha_inicio: fechaInicio || undefined,
+      fecha_fin_estimada: fechaFin || undefined,
       etapas,
     })
 
@@ -193,6 +205,8 @@ export function CrearObraDialog({
       const errMap: Record<string, string> = {}
       errorList.forEach((e) => (errMap[e.campo] = e.mensaje))
       setErrores(errMap)
+      // Los errores de datos se ven en el paso 1.
+      if (errorList.some((e) => e.campo !== 'etapas')) setPaso(1)
       return
     }
 
@@ -207,12 +221,14 @@ export function CrearObraDialog({
         presupuesto_estimado: parseFloat(presupuesto) || 0,
         modelo_visual_tipo: modeloVisualTipo,
         modelo_visual_url: modeloVisualUrl || undefined,
+        fecha_inicio: fechaInicio || undefined,
+        fecha_fin_estimada: fechaFin || undefined,
         etapas,
       })
       onCreated(obra)
       onClose()
-    } catch (e: any) {
-      setErrores({ general: e.message })
+    } catch (e: unknown) {
+      setErrores({ general: e instanceof Error ? e.message : 'Error al crear la obra' })
     } finally {
       setGuardando(false)
     }
@@ -235,7 +251,7 @@ export function CrearObraDialog({
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-gray-700">Tipo y Especialidad</label>
               {plantillasGuardadas.length > 0 && (
-                <span className="text-[10px] text-orange font-bold">
+                <span className="text-xs text-orange font-bold">
                   {plantillasGuardadas.length} plantillas guardadas
                 </span>
               )}
@@ -252,7 +268,7 @@ export function CrearObraDialog({
                       setTipoProyecto(pl.tipo)
                       setEtapas(pl.etapas)
                     }}
-                    className={`rounded-xs border px-2 py-1 text-[10px] font-bold transition-all ${
+                    className={`rounded-xs border px-2 py-1 text-xs font-bold transition-all ${
                       etapas === pl.etapas
                         ? 'border-navy bg-navy text-white shadow-xs'
                         : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-100'
@@ -264,18 +280,19 @@ export function CrearObraDialog({
               </div>
             )}
 
-            <div className="mt-1 grid grid-cols-4 gap-1.5">
+            <div className="mt-1 grid grid-cols-3 gap-1.5">
               {[
                 { id: 'cocina', label: 'Cocina Lujo', icon: Hammer, t: 'remodelacion', p: PLANTILLA_COCINA_PREMIUM },
                 { id: 'remodelacion', label: 'Remodelación', icon: Hammer, t: 'remodelacion', p: PLANTILLA_REMODELACION },
                 { id: 'obra_nueva', label: 'Construcción', icon: Box, t: 'obra_nueva', p: PLANTILLA_OBRA_NUEVA },
                 { id: 'adecuaciones', label: 'Adecuación', icon: Wrench, t: 'remodelacion', p: PLANTILLA_ADECUACIONES },
+                { id: 'metalisteria', label: 'Metalistería', icon: Wrench, t: 'remodelacion', p: PLANTILLA_METALISTERIA },
               ].map(({ id, label, icon: Icon, t, p }) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => cambiarTipoProyecto(t as TipoProyecto, p)}
-                  className={`flex flex-col items-center justify-center gap-1 rounded-sm border p-2 text-[11px] font-bold transition-all ${
+                  className={`flex flex-col items-center justify-center gap-1 rounded-sm border p-2 text-xs font-bold transition-all ${
                     etapas === p
                       ? 'border-orange bg-orange/10 text-orange shadow-xs'
                       : 'border-gray-200 text-gray-600 hover:bg-gray-50'
@@ -336,11 +353,20 @@ export function CrearObraDialog({
                 />
               </Field>
               {presupuestoNum > 0 && (
-                <p className="mt-1 text-[11px] font-bold text-navy truncate">
+                <p className="mt-1 text-xs font-bold text-navy truncate">
                   {formateado} {textoMillones ? `(${textoMillones})` : ''}
                 </p>
               )}
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Fecha de inicio" htmlFor="inicio">
+              <Input id="inicio" type="date" value={fechaInicio} onChange={(e) => setFechaInicio(e.target.value)} />
+            </Field>
+            <Field label="Entrega pactada" htmlFor="fin" error={errores.fechas} hint="Sin fecha no se calcula el atraso.">
+              <Input id="fin" type="date" value={fechaFin} onChange={(e) => setFechaFin(e.target.value)} />
+            </Field>
           </div>
 
           {/* Arrastrar y Soltar / Subir Renders o Modelos */}
@@ -359,7 +385,7 @@ export function CrearObraDialog({
                     key={id}
                     type="button"
                     onClick={() => setModeloVisualTipo(id as ModeloVisualTipo)}
-                    className={`flex items-center gap-1 rounded-xs border px-1.5 py-0.5 text-[10px] font-bold ${
+                    className={`flex items-center gap-1 rounded-xs border px-1.5 py-0.5 text-xs font-bold ${
                       modeloVisualTipo === id
                         ? 'border-navy bg-navy text-white'
                         : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
@@ -378,19 +404,7 @@ export function CrearObraDialog({
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault()
-                  if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-                    const file = e.dataTransfer.files[0]
-                    setArchivoNombre(file.name)
-                    const ext = file.name.split('.').pop()?.toLowerCase()
-                    if (ext === 'glb' || ext === 'gltf') setModeloVisualTipo('3d_glb')
-                    else if (modeloVisualTipo !== 'render_360') setModeloVisualTipo('renders_planos')
-
-                    const reader = new FileReader()
-                    reader.onload = () => {
-                      if (typeof reader.result === 'string') setModeloVisualUrl(reader.result)
-                    }
-                    reader.readAsDataURL(file)
-                  }
+                  cargarArchivo(e.dataTransfer.files[0])
                 }}
                 className="flex flex-col items-center justify-center rounded-sm border-2 border-dashed border-gray-300 bg-white p-3 text-center cursor-pointer hover:border-orange transition-colors"
               >
@@ -402,16 +416,17 @@ export function CrearObraDialog({
                     'Arrastra aquí el archivo o haz clic para seleccionarlo'
                   )}
                 </p>
-                <p className="text-[10px] text-gray-500 mt-0.5">
+                <p className="text-xs text-gray-500 mt-0.5">
                   Formatos admitidos: Modelo 3D (.glb, .gltf) · Fotos 360° (.jpg) · Renders HD (.png, .webp)
                 </p>
                 <input
                   type="file"
                   accept=".glb,.gltf,.jpg,.jpeg,.png,.webp"
                   className="hidden"
-                  onChange={handleArchivoSeleccionado}
+                  onChange={(e) => cargarArchivo(e.target.files?.[0])}
                 />
               </label>
+              {errores.archivo && <p className="mt-1 text-xs font-bold text-danger">{errores.archivo}</p>}
             </div>
           </div>
 
@@ -424,7 +439,7 @@ export function CrearObraDialog({
           <div className="flex items-center justify-between">
             <div>
               <span className="text-xs font-bold text-gray-700">Fases del Proyecto ({etapas.length})</span>
-              <p className="text-[10px] text-gray-500">Unidades cuantitativas para medir el avance físico real</p>
+              <p className="text-xs text-gray-500">Unidades cuantitativas para medir el avance físico real</p>
             </div>
             <Button
               variant="outline"
@@ -464,7 +479,7 @@ export function CrearObraDialog({
               >
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-bold text-navy">{etapa.nombre}</p>
-                  <p className="text-[11px] text-gray-500 font-medium">
+                  <p className="text-xs text-gray-500 font-medium">
                     Meta: {etapa.cantidad_total || 100} {etapa.unidad_medida || 'm2'} · Ponderación: {etapa.peso}%
                     {etapa.materiales && etapa.materiales.length > 0 && (
                       <span className="ml-1 text-orange font-bold">
@@ -516,6 +531,10 @@ export function CrearObraDialog({
               <Plus className="size-4" />
             </Button>
           </div>
+
+          {(errores.etapas || errores.general) && (
+            <Alert variant="danger" title={errores.etapas || errores.general} />
+          )}
 
           <div className="mt-2 flex gap-2">
             <Button variant="outline" className="w-1/3" onClick={() => setPaso(1)}>

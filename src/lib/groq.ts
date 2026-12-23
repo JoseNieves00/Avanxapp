@@ -1,7 +1,6 @@
-/**
- * Cliente frontend para Groq IA (Voz a texto y Estructuración)
- * Se conecta a la Edge Function segura o a la API de Groq si hay key local.
- */
+import { isSupabaseConfigured, supabase } from '@/lib/supabase'
+
+/** Dictado por voz e IA a través de la Edge Function `groq-ia`. Sin servidor no hay dictado. */
 
 export interface EtapaContexto {
   id: string
@@ -12,9 +11,7 @@ export interface EtapaContexto {
 }
 
 export interface EstructuraReporteIA {
-  etapa_id: string | null
-  cantidad_reportada: number
-  unidad: string | null
+  avances: { etapa_id: string; cantidad_reportada: number }[]
   nota_tecnica: string
   resumen_cliente: string
   clima: 'soleado' | 'lluvia' | 'nublado' | null
@@ -24,135 +21,68 @@ export interface EstructuraReporteIA {
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY
-const LOCAL_GROQ_KEY = import.meta.env.GROQ_API_KEY
 
-/**
- * Transcribe un archivo o blob de audio usando Groq Whisper LPU
- */
-export async function transcribirAudioConGroq(audioBlob: Blob): Promise<string> {
-  // 1. Si hay Supabase configurado, usamos la Edge Function
-  if (SUPABASE_URL && !SUPABASE_URL.includes('tu-proyecto')) {
-    const formData = new FormData()
-    formData.append('file', audioBlob, 'audio.webm')
-
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/groq-ia/transcribe`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_ANON_KEY ?? '',
-        Authorization: `Bearer ${SUPABASE_ANON_KEY ?? ''}`,
-      },
-      body: formData,
-    })
-
-    if (!res.ok) {
-      throw new Error(`Error en transcripción: ${await res.text()}`)
-    }
-    const data = await res.json()
-    return data.text as string
+async function getSessionHeaders(): Promise<Record<string, string>> {
+  const { data } = await supabase.auth.getSession()
+  const accessToken = data.session?.access_token
+  if (!accessToken) {
+    throw new Error('Inicia sesión para usar el asistente de voz con IA.')
   }
-
-  // 2. Fallback para desarrollo directo con GROQ_API_KEY
-  if (LOCAL_GROQ_KEY) {
-    const formData = new FormData()
-    formData.append('file', audioBlob, 'audio.webm')
-    formData.append('model', 'whisper-large-v3-turbo')
-    formData.append('language', 'es')
-
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${LOCAL_GROQ_KEY}`,
-      },
-      body: formData,
-    })
-
-    if (!res.ok) {
-      throw new Error(`Error directo Groq: ${await res.text()}`)
-    }
-    const data = await res.json()
-    return data.text as string
+  return {
+    apikey: SUPABASE_ANON_KEY ?? '',
+    Authorization: `Bearer ${accessToken}`,
   }
-
-  // 3. Fallback mock si no hay llaves configuradas todavía
-  return 'Hoy avanzamos 15 metros cuadrados de enchape en baño principal con 3 oficiales, clima soleado sin novedades.'
 }
 
-/**
- * Estructura una transcripción de voz en datos matemáticos y resumen para cliente
- */
+function exigirServidor(): void {
+  if (!isSupabaseConfigured) throw new Error('El dictado necesita conexión con el servidor. Escribe el reporte.')
+}
+
+async function mensajeDeError(res: Response, respaldo: string): Promise<string> {
+  const cuerpo = (await res.json().catch(() => null)) as { message?: string } | null
+  return cuerpo?.message ?? respaldo
+}
+
+export async function transcribirAudioConGroq(audioBlob: Blob): Promise<string> {
+  exigirServidor()
+  const headers = await getSessionHeaders()
+  const formData = new FormData()
+  formData.append('file', audioBlob, 'audio.webm')
+
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/groq-ia/transcribe`, {
+    method: 'POST',
+    headers,
+    body: formData,
+  })
+  if (!res.ok) throw new Error(await mensajeDeError(res, 'No se pudo transcribir el audio.'))
+  return ((await res.json()) as { text: string }).text
+}
+
+/** Reparte lo dictado entre las fases y redacta la nota para el cliente. */
 export async function estructurarReporteConGroq(
   transcript: string,
   etapas: EtapaContexto[],
 ): Promise<EstructuraReporteIA> {
-  if (SUPABASE_URL && !SUPABASE_URL.includes('tu-proyecto')) {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/groq-ia`, {
-      method: 'POST',
-      headers: {
-        apikey: SUPABASE_ANON_KEY ?? '',
-        Authorization: `Bearer ${SUPABASE_ANON_KEY ?? ''}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ transcript, etapas }),
-    })
+  exigirServidor()
+  const headers = await getSessionHeaders()
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/groq-ia`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transcript, etapas }),
+  })
+  if (!res.ok) throw new Error(await mensajeDeError(res, 'No se pudo organizar el reporte.'))
 
-    if (!res.ok) {
-      throw new Error(`Error al estructurar reporte: ${await res.text()}`)
-    }
-    return (await res.json()) as EstructuraReporteIA
-  }
-
-  if (LOCAL_GROQ_KEY) {
-    const systemPrompt = `Eres el asistente de ingeniería civil de Avanxapp.
-Procesa el dictado del ingeniero y devuelve ÚNICAMENTE un JSON con:
-{
-  "etapa_id": string | null,
-  "cantidad_reportada": number,
-  "unidad": string | null,
-  "nota_tecnica": string,
-  "resumen_cliente": string,
-  "clima": string | null,
-  "personal_activo": number | null,
-  "incidencia": string | null
-}
-Etapas: ${JSON.stringify(etapas)}`
-
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${LOCAL_GROQ_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: transcript },
-        ],
-        response_format: { type: 'json_object' },
-        temperature: 0.1,
-      }),
-    })
-
-    if (!res.ok) {
-      throw new Error(`Error directo Groq LLM: ${await res.text()}`)
-    }
-    const data = await res.json()
-    return JSON.parse(data.choices[0].message.content) as EstructuraReporteIA
-  }
-
-  // Fallback inteligente mock si no hay backend activo aún
-  const etapaEncontrada = etapas.find(e =>
-    transcript.toLowerCase().includes(e.nombre.toLowerCase())
-  ) ?? etapas[0]
-
+  const datos = (await res.json()) as Partial<EstructuraReporteIA>
+  // La IA puede devolver fases que no existen o números inválidos.
+  const ids = new Set(etapas.map((e) => e.id))
   return {
-    etapa_id: etapaEncontrada?.id ?? null,
-    cantidad_reportada: 15,
-    unidad: 'm2',
-    nota_tecnica: `Avance reportado: ${transcript}`,
-    resumen_cliente: 'Hoy avanzamos significativamente en los acabados del baño principal. La instalación va conforme a lo programado.',
-    clima: 'soleado',
-    personal_activo: 3,
-    incidencia: null,
+    avances: (Array.isArray(datos.avances) ? datos.avances : []).filter(
+      (a) => ids.has(a.etapa_id) && Number.isFinite(a.cantidad_reportada) && a.cantidad_reportada >= 0,
+    ),
+    nota_tecnica: datos.nota_tecnica ?? transcript,
+    resumen_cliente: datos.resumen_cliente ?? '',
+    clima: datos.clima === 'soleado' || datos.clima === 'lluvia' || datos.clima === 'nublado' ? datos.clima : null,
+    personal_activo: Number(datos.personal_activo) > 0 ? Number(datos.personal_activo) : null,
+    incidencia: datos.incidencia || null,
   }
 }

@@ -18,7 +18,7 @@ export function parseAllowedOrigins(raw: string | undefined): string[] {
 export function corsHeaders(origin: string | null, allowed: string[], methods = 'GET, POST, PATCH, OPTIONS') {
   const h: Record<string, string> = {
     'Access-Control-Allow-Methods': methods,
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-owner-token',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   }

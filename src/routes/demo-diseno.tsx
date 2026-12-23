@@ -34,7 +34,7 @@ function DemoDisenoPage() {
   return (
     <div className="grid gap-5">
       <div>
-        <p className="text-[11px] font-extrabold tracking-[2px] text-orange uppercase">
+        <p className="text-xs font-extrabold tracking-[2px] text-orange uppercase">
           Sistema de diseño
         </p>
         <h1 className="text-2xl font-extrabold tracking-tight text-navy">
@@ -52,7 +52,7 @@ function DemoDisenoPage() {
             <div key={swatch.hex} className="grid gap-1.5">
               <div className={`h-16 rounded-md ${swatch.className}`} />
               <p className="text-xs font-bold text-navy">{swatch.name}</p>
-              <p className="font-mono text-[11px] text-gray-500">
+              <p className="font-mono text-xs text-gray-500">
                 {swatch.hex}
               </p>
             </div>
@@ -63,7 +63,7 @@ function DemoDisenoPage() {
             <div key={swatch.hex} className="grid gap-1.5">
               <div className={`h-10 rounded-md ${swatch.className}`} />
               <p className="text-xs font-bold text-navy">{swatch.name}</p>
-              <p className="font-mono text-[11px] text-gray-500">
+              <p className="font-mono text-xs text-gray-500">
                 {swatch.hex}
               </p>
             </div>

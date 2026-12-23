@@ -1,7 +1,8 @@
 # Avanxapp
 
-PWA offline-first para maestros de obra en Colombia (avance, compras,
-consumos, inventario; vista de solo lectura para el dueño por enlace secreto).
+PWA para empresas de construcción y remodelación en Colombia (avance por cantidades,
+bitácora con voz e IA, suministros, adicionales con aprobación del cliente y portal
+de solo lectura por enlace secreto).
 Contexto completo y decisiones: `docs/CONTEXTO.md` — leerlo antes de cambios grandes.
 Contrato de API: `docs/CONTRATO_API.md` — fuente de verdad entre backend y frontend.
 
@@ -39,4 +40,7 @@ Node 20.18 en las máquinas actuales (Vite 7 pide ≥ 20.19).
 - `service_role` solo dentro de Edge Functions. Nunca en el cliente ni en el repo.
 - Nunca loggear tokens, URLs firmadas, contraseñas ni teléfonos completos.
 - Migraciones solo hacia adelante: nunca editar una migración ya aplicada.
-- Fuera de alcance sin nueva decisión: pagos, WhatsApp API, multi-colaborador, PDF.
+- Enfoque actual (Fases 0–2): cerrar auth real, RLS por organización/rol, sync,
+  portal del cliente en servidor (`owner-view`), tablero multiobra, compras y
+  reporte semanal. Dejar en pausa hasta cerrar Fase 2: mejoras al visor 3D,
+  ERP avanzado de super admin, marca blanca avanzada e integraciones contables.

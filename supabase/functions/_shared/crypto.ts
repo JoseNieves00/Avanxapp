@@ -15,6 +15,12 @@ export function generateOwnerToken(): string {
 
 export const OWNER_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/
 
+/** Token estable por obra y versión (HMAC del pepper → 43 caracteres base64url). */
+export async function deriveOwnerToken(obraId: string, version: number, pepper: string): Promise<string> {
+  const hex = await hashOwnerToken(`owner-link:${obraId}:${version}`, pepper)
+  return base64url(Uint8Array.from(hex.match(/../g) ?? [], (h) => parseInt(h, 16)))
+}
+
 /** HMAC-SHA256(token, pepper) en hex. Es lo único que se guarda en `obras.token_hash`. */
 export async function hashOwnerToken(token: string, pepper: string): Promise<string> {
   if (!pepper || pepper.length < 32) throw new Error('OWNER_TOKEN_PEPPER ausente o muy corto')

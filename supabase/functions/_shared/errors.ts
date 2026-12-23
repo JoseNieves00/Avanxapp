@@ -10,6 +10,7 @@ export const ERRORS = {
   not_found: { status: 404, message: 'No encontrado.' },
   token_invalid: { status: 404, message: 'Este enlace no es válido o fue reemplazado.' },
   phone_taken: { status: 409, message: 'Ya existe una cuenta con ese teléfono.' },
+  user_limit_reached: { status: 409, message: 'Alcanzaste el límite de usuarios de tu plan.' },
   obra_limit_reached: { status: 409, message: 'Alcanzaste el límite de obras activas.' },
   password_not_changed: { status: 409, message: 'La contraseña no se actualizó. Intenta de nuevo.' },
   weak_password: { status: 422, message: 'La contraseña debe tener al menos 8 caracteres.' },

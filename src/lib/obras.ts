@@ -1,7 +1,7 @@
+import { encolar } from '@/lib/outbox'
 import {
   db,
   type Etapa,
-  type EtapaAvance,
   type ModeloVisualTipo,
   type ModulosActivos,
   type Obra,
@@ -175,7 +175,62 @@ export const PLANTILLA_ACABADOS: EtapaPlantilla[] = [
   { nombre: 'Carpintería arquitectónica y griferías', peso: 20, cantidad_total: 12, unidad_medida: 'und' },
 ]
 
-export const ETAPAS_PLANTILLA = PLANTILLA_REMODELACION
+export const PLANTILLA_METALISTERIA: EtapaPlantilla[] = [
+  { nombre: 'Visita y medidas', peso: 10, cantidad_total: 1, unidad_medida: 'und' },
+  { nombre: 'Cotización, anticipo y diseño aprobado', peso: 10, cantidad_total: 1, unidad_medida: 'und' },
+  { nombre: 'Corte y soldadura en taller', peso: 35, cantidad_total: 1, unidad_medida: 'und' },
+  { nombre: 'Pintura y acabado', peso: 20, cantidad_total: 1, unidad_medida: 'und' },
+  { nombre: 'Instalación y entrega', peso: 25, cantidad_total: 1, unidad_medida: 'und' },
+]
+
+/**
+ * Reparte 100 % entre las fases en proporción a su peso actual (o por igual si
+ * no tienen). El último absorbe el redondeo para que la suma sea exacta.
+ */
+export function repartirPesos<T extends { peso: number }>(fases: T[]): T[] {
+  if (fases.length === 0) return []
+  const total = fases.reduce((s, f) => s + Math.max(0, Number(f.peso) || 0), 0)
+  let asignado = 0
+  return fases.map((fase, i) => {
+    const peso =
+      i === fases.length - 1
+        ? redondear(100 - asignado, 2)
+        : redondear(total > 0 ? (Math.max(0, Number(fase.peso) || 0) / total) * 100 : 100 / fases.length, 2)
+    asignado += peso
+    return { ...fase, peso }
+  })
+}
+
+/** Agrega una fase con una parte justa del peso y ajusta las demás. */
+export function agregarConPeso<T extends { peso: number }>(fases: T[], nueva: T): T[] {
+  const promedio = fases.length ? fases.reduce((s, f) => s + (Number(f.peso) || 0), 0) / fases.length : 100
+  return repartirPesos([...fases, { ...nueva, peso: promedio || 1 }])
+}
+
+export function sumarDias(fecha: string, dias: number): string {
+  const ms = parseUtcDay(fecha)
+  if (ms === null) return fecha
+  return new Date(ms + dias * MS_POR_DIA).toISOString().slice(0, 10)
+}
+
+/** Reparte el plazo de la obra entre las fases, en orden y según su peso. */
+export function programarFases(
+  inicio: string,
+  fin: string,
+  pesos: number[],
+): { inicio: string; fin: string }[] {
+  const ini = parseUtcDay(inicio)
+  const final = parseUtcDay(fin)
+  const total = pesos.reduce((s, p) => s + p, 0)
+  if (ini === null || final === null || final < ini || !total) return []
+  const dias = (final - ini) / MS_POR_DIA
+  let acumulado = 0
+  return pesos.map((peso) => {
+    const desde = sumarDias(inicio, Math.round((acumulado / total) * dias))
+    acumulado += peso
+    return { inicio: desde, fin: sumarDias(inicio, Math.round((acumulado / total) * dias)) }
+  })
+}
 
 export function formatearPresupuestoCOP(valor: number): { formateado: string; textoMillones: string } {
   if (!valor || isNaN(valor) || valor <= 0) {
@@ -276,6 +331,10 @@ export function validarNuevaObra(input: NuevaObraInput): ObraError[] {
     })
   }
 
+  if (input.fecha_fin_estimada && input.fecha_inicio && input.fecha_fin_estimada < input.fecha_inicio) {
+    errores.push({ campo: 'fechas', mensaje: 'La entrega no puede ser antes del inicio.' })
+  }
+
   if (input.cliente_telefono?.trim() && !normalizarTelefono(input.cliente_telefono)) {
     errores.push({
       campo: 'cliente_telefono',
@@ -311,7 +370,6 @@ export function validarNuevaObra(input: NuevaObraInput): ObraError[] {
 export async function crearObra(input: NuevaObraInput): Promise<Obra> {
   const ahora = new Date().toISOString()
   const telefono = input.cliente_telefono ? normalizarTelefono(input.cliente_telefono) : null
-  const tokenCliente = crypto.randomUUID().replace(/-/g, '').slice(0, 24)
 
   const modulosDefault: ModulosActivos = {
     fotos: true,
@@ -333,24 +391,29 @@ export async function crearObra(input: NuevaObraInput): Promise<Obra> {
     fecha_inicio: input.fecha_inicio || ahora.slice(0, 10),
     fecha_fin_estimada: input.fecha_fin_estimada || null,
     estado: 'activa',
-    modelo_visual_tipo: input.modelo_visual_tipo || '3d_glb',
+    modelo_visual_tipo: input.modelo_visual_url ? input.modelo_visual_tipo || '3d_glb' : 'ninguno',
     modelo_visual_url: input.modelo_visual_url || null,
     modulos_activos: input.modulos_activos || modulosDefault,
-    token_cliente: tokenCliente,
+    token_cliente: null,
     notas: input.notas?.trim() || '',
     deleted_at: null,
     client_updated_at: ahora,
     created_at: ahora,
   }
 
-  const etapas: Etapa[] = input.etapas
-    .filter((etapa) => etapa.nombre.trim())
-    .map((etapa, index) => ({
+  const validas = input.etapas.filter((etapa) => etapa.nombre.trim())
+  const fechas = obra.fecha_fin_estimada
+    ? programarFases(obra.fecha_inicio!, obra.fecha_fin_estimada, validas.map((e) => e.peso))
+    : []
+
+  const etapas: Etapa[] = validas.map((etapa, index) => ({
       id: crypto.randomUUID(),
       obra_id: obra.id,
       nombre: etapa.nombre.trim(),
       orden: index + 1,
-      peso: etapa.peso || redondear(100 / input.etapas.length),
+      peso: etapa.peso,
+      fecha_inicio_estimada: fechas[index]?.inicio ?? null,
+      fecha_fin_estimada: fechas[index]?.fin ?? null,
       tipo_medicion: 'cantidad',
       cantidad_total: etapa.cantidad_total || 100,
       cantidad_acumulada: 0,
@@ -372,24 +435,8 @@ export async function crearObra(input: NuevaObraInput): Promise<Obra> {
   await db.transaction('rw', db.obras, db.etapas, db.outbox, async () => {
     await db.obras.add(obra)
     await db.etapas.bulkAdd(etapas)
-    await db.outbox.bulkAdd([
-      {
-        table: 'obras',
-        op: 'upsert',
-        row: { ...obra },
-        attempts: 0,
-        lastError: null,
-        createdAt: ahora,
-      },
-      ...etapas.map((etapa) => ({
-        table: 'obra_etapas' as const,
-        op: 'upsert' as const,
-        row: { ...etapa },
-        attempts: 0,
-        lastError: null,
-        createdAt: ahora,
-      })),
-    ])
+    await encolar('obras', 'upsert', obra)
+    for (const etapa of etapas) await encolar('obra_etapas', 'upsert', etapa)
   })
 
   return obra
@@ -407,6 +454,15 @@ export function calcularAvance(etapas: Etapa[]): number {
   return redondear((avance / pesoTotal) * 100)
 }
 
+/** «15 de enero de 2027». Las fechas sin hora se leen a mediodía para no retroceder un día. */
+export function formatearDia(iso: string): string {
+  return new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString('es-CO', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  })
+}
+
 export function formatearFecha(iso: string): string {
   try {
     const fecha = new Date(iso)
@@ -422,75 +478,268 @@ export function formatearFecha(iso: string): string {
   }
 }
 
-// -----------------------------------------------------------------------------
-// COMPATIBILIDAD CON DIÁLOGO PREVIO DE AVANCE
-// -----------------------------------------------------------------------------
-const DEVICE_KEY = 'avanx-device-id'
+const MS_POR_DIA = 86_400_000
 
-export function obtenerDeviceId(): string {
-  if (typeof window === 'undefined') return 'servidor'
-  let deviceId = localStorage.getItem(DEVICE_KEY)
-  if (!deviceId) {
-    deviceId = crypto.randomUUID()
-    localStorage.setItem(DEVICE_KEY, deviceId)
-  }
-  return deviceId
+function parseUtcDay(isoDate: string | null | undefined): number | null {
+  if (!isoDate) return null
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!match) return null
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
 }
 
-export function validarPorcentaje(porcentaje: number): string | null {
-  if (!Number.isFinite(porcentaje)) return 'Escribe un porcentaje válido.'
-  if (porcentaje < 0 || porcentaje > 100) return 'El porcentaje debe estar entre 0 y 100.'
-  return null
+function todayUtcDay(hoy: Date): number {
+  return Date.UTC(hoy.getFullYear(), hoy.getMonth(), hoy.getDate())
 }
 
-export interface NuevoAvanceInput {
-  obraId: string
-  etapaId: string
-  porcentaje: number
-  nota: string
+function progresoLineal(inicioMs: number, finMs: number, hoyMs: number): number {
+  if (hoyMs <= inicioMs) return 0
+  if (hoyMs >= finMs || finMs <= inicioMs) return 100
+  return redondear(((hoyMs - inicioMs) / (finMs - inicioMs)) * 100)
 }
 
-export function validarAvance(input: NuevoAvanceInput): string | null {
-  if (!input.obraId) return 'Falta la obra.'
-  if (!input.etapaId) return 'Selecciona una etapa.'
-  return validarPorcentaje(input.porcentaje)
-}
+/**
+ * Calcula el porcentaje de avance programado (0–100) a la fecha `hoy`.
+ * Prioriza fechas por fase; si no existen, usa las fechas generales de la obra.
+ */
+export function calcularAvanceProgramado(
+  obra: Pick<Obra, 'fecha_inicio' | 'fecha_fin_estimada'>,
+  etapas: Etapa[],
+  hoy: Date = new Date(),
+): number | null {
+  const hoyMs = todayUtcDay(hoy)
+  const activas = etapas.filter((e) => !e.deleted_at)
 
-export async function registrarAvance(input: NuevoAvanceInput): Promise<EtapaAvance> {
-  const ahora = new Date().toISOString()
-  const porcentaje = redondear(input.porcentaje)
+  const fasesConFechas = activas.filter(
+    (e) => parseUtcDay(e.fecha_inicio_estimada) !== null && parseUtcDay(e.fecha_fin_estimada) !== null,
+  )
 
-  const avance: EtapaAvance = {
-    id: crypto.randomUUID(),
-    obra_id: input.obraId,
-    etapa_id: input.etapaId,
-    porcentaje,
-    nota: input.nota.trim(),
-    captured_at: ahora,
-    device_id: obtenerDeviceId(),
-    idempotency_key: crypto.randomUUID(),
+  if (fasesConFechas.length > 0) {
+    const pesoTotal = fasesConFechas.reduce((sum, e) => sum + (Number(e.peso) || 0), 0)
+    if (!pesoTotal) return null
+    const acumulado = fasesConFechas.reduce((sum, e) => {
+      const ini = parseUtcDay(e.fecha_inicio_estimada)!
+      const fin = parseUtcDay(e.fecha_fin_estimada)!
+      return sum + (Number(e.peso) || 0) * (progresoLineal(ini, fin, hoyMs) / 100)
+    }, 0)
+    return redondear((acumulado / pesoTotal) * 100)
   }
 
-  await db.transaction('rw', db.etapa_avances, db.etapas, db.outbox, async () => {
-    const etapa = await db.etapas.get(input.etapaId)
-    if (!etapa) throw new Error('La etapa no existe en este dispositivo.')
+  const obraIni = parseUtcDay(obra.fecha_inicio)
+  const obraFin = parseUtcDay(obra.fecha_fin_estimada)
+  if (obraIni === null || obraFin === null) return null
+  return progresoLineal(obraIni, obraFin, hoyMs)
+}
 
-    await db.etapa_avances.add(avance)
-    await db.etapas.update(input.etapaId, {
-      porcentaje,
-      estado: porcentaje >= 100 ? 'completada' : 'en_progreso',
-      client_updated_at: ahora,
-    })
+/**
+ * Calcula los días calendario de atraso según fases vencidas sin completar o
+ * fecha fin estimada de la obra vencida.
+ */
+export function calcularDiasAtraso(
+  obra: Pick<Obra, 'fecha_fin_estimada' | 'estado'>,
+  etapas: Etapa[],
+  hoy: Date = new Date(),
+): number {
+  if (obra.estado === 'entregada' || obra.estado === 'archivada') return 0
+  const hoyMs = todayUtcDay(hoy)
+  const activas = etapas.filter((e) => !e.deleted_at)
+  let maxAtraso = 0
 
-    await db.outbox.add({
-      table: 'etapa_avances',
-      op: 'insert',
-      row: { ...avance },
-      attempts: 0,
-      lastError: null,
-      createdAt: ahora,
-    })
+  for (const etapa of activas) {
+    if (etapa.porcentaje >= 100) continue
+    const finMs = parseUtcDay(etapa.fecha_fin_estimada)
+    if (finMs !== null && hoyMs > finMs) {
+      const dias = Math.floor((hoyMs - finMs) / MS_POR_DIA)
+      if (dias > maxAtraso) maxAtraso = dias
+    }
+  }
+
+  const avanceReal = calcularAvance(activas)
+  if (avanceReal < 100) {
+    const obraFinMs = parseUtcDay(obra.fecha_fin_estimada)
+    if (obraFinMs !== null && hoyMs > obraFinMs) {
+      const dias = Math.floor((hoyMs - obraFinMs) / MS_POR_DIA)
+      if (dias > maxAtraso) maxAtraso = dias
+    }
+  }
+
+  return maxAtraso
+}
+
+export interface EstadoObraResumen {
+  avanceReal: number
+  avanceProgramado: number | null
+  diasAtraso: number
+  desvioPorcentaje: number | null
+  alerta: 'en_riesgo' | 'atencion' | 'al_dia'
+  /** Por qué la obra necesita atención, del motivo más grave al menor. */
+  motivos: string[]
+}
+
+export interface SenalesObra {
+  adicionales?: { estado: string; created_at: string; tiempo_adicional_dias: number }[]
+  incidenciasAbiertas?: number
+  /** `captured_at` de los reportes de la obra. */
+  reportes?: { captured_at: string; estado_revision?: string }[]
+}
+
+const DIAS_SIN_REPORTE = 3
+
+function diasDesde(iso: string, hoy: Date): number {
+  return Math.floor((todayUtcDay(hoy) - todayUtcDay(new Date(iso))) / MS_POR_DIA)
+}
+
+/** Los días de los adicionales aprobados corren la entrega, sin editar la fecha pactada. */
+export function fechaEntregaAjustada(
+  fechaFin: string | null | undefined,
+  adicionales: { estado: string; tiempo_adicional_dias: number }[],
+): string | null {
+  if (!fechaFin) return null
+  const dias = adicionales
+    .filter((a) => a.estado === 'aprobado')
+    .reduce((s, a) => s + (Number(a.tiempo_adicional_dias) || 0), 0)
+  return dias ? sumarDias(fechaFin, dias) : fechaFin
+}
+
+export function evaluarEstadoObra(
+  obra: Pick<Obra, 'fecha_inicio' | 'fecha_fin_estimada' | 'estado'>,
+  etapas: Etapa[],
+  senales: SenalesObra = {},
+  hoy: Date = new Date(),
+): EstadoObraResumen {
+  const adicionales = senales.adicionales ?? []
+  const ajustada = { ...obra, fecha_fin_estimada: fechaEntregaAjustada(obra.fecha_fin_estimada, adicionales) }
+  const avanceReal = calcularAvance(etapas)
+  const avanceProgramado = calcularAvanceProgramado(ajustada, etapas, hoy)
+  const diasAtraso = calcularDiasAtraso(ajustada, etapas, hoy)
+  const desvioPorcentaje =
+    avanceProgramado !== null ? redondear(avanceReal - avanceProgramado) : null
+
+  const graves: string[] = []
+  const leves: string[] = []
+
+  if (obra.estado === 'activa') {
+    if (diasAtraso > 0) {
+      const atrasada = etapas
+        .filter((e) => !e.deleted_at && e.porcentaje < 100 && e.fecha_fin_estimada)
+        .sort((a, b) => a.fecha_fin_estimada!.localeCompare(b.fecha_fin_estimada!))[0]
+      const dias = `${diasAtraso} día${diasAtraso === 1 ? '' : 's'} de atraso`
+      graves.push(atrasada ? `${dias} en ${atrasada.nombre}` : dias)
+    } else if (desvioPorcentaje !== null && desvioPorcentaje <= -15) {
+      graves.push(`${Math.abs(desvioPorcentaje)} puntos por debajo del plan`)
+    } else if (desvioPorcentaje !== null && desvioPorcentaje <= -5) {
+      leves.push(`${Math.abs(desvioPorcentaje)} puntos por debajo del plan`)
+    }
+
+    const reportes = senales.reportes
+    if (reportes) {
+      const fechas = reportes.map((r) => r.captured_at).sort()
+      const ultimo = fechas[fechas.length - 1]
+      if (ultimo && diasDesde(ultimo, hoy) >= DIAS_SIN_REPORTE) {
+        leves.push(`Sin reporte hace ${diasDesde(ultimo, hoy)} días`)
+      }
+    }
+  }
+
+  const porRevisar = (senales.reportes ?? []).filter((r) => r.estado_revision === 'pendiente').length
+  if (porRevisar) leves.push(`${porRevisar} reporte${porRevisar === 1 ? '' : 's'} por revisar`)
+
+  const sinRespuesta = adicionales.filter((a) => a.estado === 'pendiente')
+  if (sinRespuesta.length) {
+    const dias = Math.max(...sinRespuesta.map((a) => diasDesde(a.created_at, hoy)))
+    leves.push(dias > 0 ? `Adicional sin respuesta hace ${dias} día${dias === 1 ? '' : 's'}` : 'Adicional esperando respuesta')
+  }
+
+  const incidencias = senales.incidenciasAbiertas ?? 0
+  if (incidencias) leves.push(`${incidencias} incidencia${incidencias === 1 ? '' : 's'} abierta${incidencias === 1 ? '' : 's'}`)
+
+  const alerta = graves.length ? 'en_riesgo' : leves.length ? 'atencion' : 'al_dia'
+  return { avanceReal, avanceProgramado, diasAtraso, desvioPorcentaje, alerta, motivos: [...graves, ...leves] }
+}
+
+export async function actualizarFechasEtapa(
+  etapaId: string,
+  fechaInicio: string | null,
+  fechaFin: string | null,
+): Promise<void> {
+  const cambios = {
+    fecha_inicio_estimada: fechaInicio || null,
+    fecha_fin_estimada: fechaFin || null,
+    client_updated_at: new Date().toISOString(),
+  }
+  await db.transaction('rw', db.etapas, db.outbox, async () => {
+    if (!(await db.etapas.update(etapaId, cambios))) return
+    await encolar('obra_etapas', 'update', { id: etapaId, ...cambios })
   })
+}
 
-  return avance
+/** Corrige los datos de una obra; envía solo lo que cambió. */
+export async function actualizarObra(id: string, cambios: Partial<Obra>): Promise<void> {
+  const parche = { ...cambios, client_updated_at: new Date().toISOString() }
+  await db.transaction('rw', db.obras, db.outbox, async () => {
+    if (!(await db.obras.update(id, parche))) return
+    await encolar('obras', 'update', { id, ...parche })
+  })
+}
+
+export interface FaseEditada {
+  id: string | null
+  nombre: string
+  peso: number
+  cantidad_total: number
+  unidad_medida: string
+}
+
+/** Cambia, agrega o retira (borrado suave) las fases de una obra en curso. */
+export async function guardarFases(obraId: string, fases: FaseEditada[]): Promise<void> {
+  const validas = fases.filter((f) => f.nombre.trim())
+  const total = validas.reduce((s, f) => s + (Number(f.peso) || 0), 0)
+  if (!validas.length) throw new Error('Deja al menos una fase.')
+  if (Math.abs(total - 100) > 0.01) throw new Error(`Los pesos deben sumar 100% (van ${redondear(total)}%).`)
+  if (validas.some((f) => !(f.peso > 0) || !(f.cantidad_total > 0))) {
+    throw new Error('Cada fase necesita peso y meta mayores que 0.')
+  }
+
+  const ahora = new Date().toISOString()
+  await db.transaction('rw', db.etapas, db.outbox, async () => {
+    const actuales = await db.etapas.where('obra_id').equals(obraId).toArray()
+    const conservadas = new Set(validas.map((f) => f.id))
+
+    for (const etapa of actuales) {
+      if (etapa.deleted_at || conservadas.has(etapa.id)) continue
+      await db.etapas.update(etapa.id, { deleted_at: ahora, client_updated_at: ahora })
+      await encolar('obra_etapas', 'update', { id: etapa.id, deleted_at: ahora })
+    }
+
+    for (const [i, fase] of validas.entries()) {
+      const datos = {
+        nombre: fase.nombre.trim(),
+        orden: i + 1,
+        peso: fase.peso,
+        cantidad_total: fase.cantidad_total,
+        unidad_medida: fase.unidad_medida,
+        client_updated_at: ahora,
+      }
+      const previa = actuales.find((e) => e.id === fase.id)
+      if (previa) {
+        const porcentaje = Math.min(100, redondear(((previa.cantidad_acumulada || 0) / fase.cantidad_total) * 100))
+        const estado: Etapa['estado'] = porcentaje >= 100 ? 'completada' : porcentaje > 0 ? 'en_progreso' : 'pendiente'
+        await db.etapas.update(previa.id, { ...datos, porcentaje, estado })
+        await encolar('obra_etapas', 'update', { id: previa.id, ...datos })
+      } else {
+        const nueva: Etapa = {
+          ...datos,
+          id: crypto.randomUUID(),
+          obra_id: obraId,
+          tipo_medicion: 'cantidad',
+          cantidad_acumulada: 0,
+          checklists_items: [],
+          porcentaje: 0,
+          estado: 'pendiente',
+          deleted_at: null,
+        }
+        await db.etapas.add(nueva)
+        await encolar('obra_etapas', 'upsert', nueva)
+      }
+    }
+  })
 }

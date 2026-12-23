@@ -1,0 +1,20 @@
+# Las dependencias de todas las funciones salen de `functions/deno.json`.
+# `verify_jwt = false`: esas funciones no reciben un JWT de usuario y validan su
+# propio secreto o token.
+
+[functions.groq-ia]
+import_map = "./functions/deno.json"
+
+[functions.org-team]
+import_map = "./functions/deno.json"
+
+[functions.owner-link]
+import_map = "./functions/deno.json"
+
+[functions.owner-view]
+import_map = "./functions/deno.json"
+verify_jwt = false
+
+[functions.weekly-digest]
+import_map = "./functions/deno.json"
+verify_jwt = false

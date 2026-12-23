@@ -1,39 +1,88 @@
-import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+import { createClient } from '@supabase/supabase-js'
+import { exigirCuentaActiva } from '../_shared/cuenta.ts'
+import { ApiError } from '../_shared/errors.ts'
+import { handler, json, parseAllowedOrigins, readJson } from '../_shared/http.ts'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MB
+const MAX_TRANSCRIPT_CHARS = 8000
+const RATE_LIMIT_WINDOW_MS = 60_000
+const RATE_LIMIT_MAX_REQUESTS = 20
+
+const userBuckets = new Map<string, { count: number; resetAt: number }>()
+
+function checkRateLimit(userId: string): void {
+  const now = Date.now()
+  const entry = userBuckets.get(userId)
+  if (!entry || now >= entry.resetAt) {
+    userBuckets.set(userId, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS })
+    return
+  }
+  if (entry.count >= RATE_LIMIT_MAX_REQUESTS) {
+    throw new ApiError('rate_limited', {
+      headers: { 'Retry-After': String(Math.ceil((entry.resetAt - now) / 1000)) },
+    })
+  }
+  entry.count += 1
 }
 
-serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
+async function requireAuthenticatedUser(req: Request): Promise<string> {
+  const authHeader = req.headers.get('authorization') ?? ''
+  const match = authHeader.match(/^Bearer\s+(.+)$/i)
+  const token = match?.[1]?.trim()
+  if (!token) throw new ApiError('unauthorized')
+
+  const supabaseUrl = Deno.env.get('SUPABASE_URL')
+  const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')
+  if (!supabaseUrl || !supabaseAnonKey) {
+    throw new ApiError('internal', { message: 'Configuración de Supabase incompleta.' })
   }
 
-  try {
+  const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  })
+  const { data, error } = await supabase.auth.getUser(token)
+  if (error || !data.user) throw new ApiError('unauthorized')
+  await exigirCuentaActiva(supabase, data.user.id)
+  return data.user.id
+}
+
+const allowedOrigins = parseAllowedOrigins(Deno.env.get('ALLOWED_ORIGINS'))
+
+Deno.serve(
+  handler('groq-ia', { allowedOrigins, methods: 'POST, OPTIONS' }, async (req) => {
+    if (req.method !== 'POST') {
+      throw new ApiError('invalid_request', { message: 'Método no permitido.' })
+    }
+
+    const userId = await requireAuthenticatedUser(req)
+    checkRateLimit(userId)
+
     const groqApiKey = Deno.env.get('GROQ_API_KEY')
     if (!groqApiKey) {
-      return new Response(
-        JSON.stringify({ error: 'Falta la variable de entorno GROQ_API_KEY en Supabase' }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      )
+      throw new ApiError('internal', { message: 'Falta la variable de entorno GROQ_API_KEY en Supabase.' })
     }
 
     const url = new URL(req.url)
     const action = url.pathname.split('/').pop()
+    const contentType = req.headers.get('content-type') ?? ''
 
     // --------------------------------------------------------------------------
-    // 1. TRANSCRIPCIÓN DE AUDIO (Whisper LPU: ~200ms)
+    // 1. TRANSCRIPCIÓN DE AUDIO (Whisper LPU)
     // --------------------------------------------------------------------------
-    if (action === 'transcribe' || req.headers.get('content-type')?.includes('multipart/form-data')) {
+    if (action === 'transcribe' || contentType.includes('multipart/form-data')) {
+      const contentLength = Number(req.headers.get('content-length') ?? 0)
+      if (contentLength > MAX_AUDIO_BYTES + 64 * 1024) {
+        throw new ApiError('invalid_request', { message: 'El archivo de audio supera el límite de 10 MB.' })
+      }
+
       const formData = await req.formData()
-      const audioFile = formData.get('file') as File | null
-
-      if (!audioFile) {
-        return new Response(
-          JSON.stringify({ error: 'No se envió ningún archivo de audio en el campo "file"' }),
-          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        )
+      const audioFile = formData.get('file')
+      if (!(audioFile instanceof File)) {
+        throw new ApiError('invalid_request', { message: 'No se envió ningún archivo de audio en el campo "file".' })
+      }
+      if (audioFile.size === 0 || audioFile.size > MAX_AUDIO_BYTES) {
+        throw new ApiError('invalid_request', { message: 'El audio debe pesar entre 1 byte y 10 MB.' })
       }
 
       const groqFormData = new FormData()
@@ -44,37 +93,30 @@ serve(async (req) => {
 
       const whisperRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${groqApiKey}`,
-        },
+        headers: { Authorization: `Bearer ${groqApiKey}` },
         body: groqFormData,
       })
 
       if (!whisperRes.ok) {
-        const err = await whisperRes.text()
-        return new Response(JSON.stringify({ error: `Error Groq Whisper: ${err}` }), {
-          status: whisperRes.status,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        })
+        throw new ApiError('internal', { message: 'No se pudo transcribir el audio.' })
       }
 
       const whisperData = await whisperRes.json()
-      return new Response(JSON.stringify({ text: whisperData.text }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
+      return json({ text: whisperData.text })
     }
 
     // --------------------------------------------------------------------------
     // 2. ESTRUCTURACIÓN DE REPORTE Y RESUMEN PARA CLIENTE (Llama 3.3 70B)
     // --------------------------------------------------------------------------
-    const body = await req.json()
-    const { transcript, etapas = [] } = body
+    const body = await readJson<{ transcript?: unknown; etapas?: unknown }>(req, 128 * 1024)
+    const transcript = typeof body.transcript === 'string' ? body.transcript.trim() : ''
+    const etapas = Array.isArray(body.etapas) ? body.etapas.slice(0, 100) : []
 
     if (!transcript) {
-      return new Response(JSON.stringify({ error: 'El campo "transcript" es requerido' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
+      throw new ApiError('invalid_request', { message: 'El campo "transcript" es requerido.' })
+    }
+    if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+      throw new ApiError('invalid_request', { message: 'La transcripción supera el máximo permitido.' })
     }
 
     const systemPrompt = `Eres el asistente de ingeniería civil y control de obras de Avanxapp.
@@ -84,20 +126,16 @@ Las etapas activas del proyecto son:
 ${JSON.stringify(etapas, null, 2)}
 
 Reglas de extracción:
-1. "etapa_id": Identifica el ID de la etapa a la que se refiere el reporte. Si no coincide con ninguna, pon null.
-2. "cantidad_reportada": Número físico de avance ejecutado hoy (ej. si dice "25 metros cuadrados", extrae 25). Si no menciona cantidad numérica exacta, pon 0.
-3. "unidad": Unidad de medida detectada ('m2', 'm3', 'ml', 'und', o null).
-4. "nota_tecnica": Redacción técnica, clara y formal del avance para el libro de obra.
-5. "resumen_cliente": Redacción cálida, humana, transparente y sin tecnicismos pesados para que el cliente final (dueño de la obra) entienda qué se hizo y esté tranquilo.
-6. "clima": Detecta si mencionó clima ('soleado', 'lluvia', 'nublado', o null).
-7. "personal_activo": Número de operarios o ayudantes presentes si se mencionó, sino null.
-8. "incidencia": Si reportó problemas, retrasos o materiales rotos, resúmelo aquí, sino null.
+1. "avances": una entrada por cada etapa mencionada, con "etapa_id" (un ID de la lista) y "cantidad_reportada" (número físico ejecutado hoy en esa etapa; 0 si no dijo un número). Nunca inventes cantidades ni etapas. Si nada coincide, devuelve [].
+2. "nota_tecnica": Redacción técnica, clara y formal del avance para el libro de obra.
+3. "resumen_cliente": Redacción cálida, humana, transparente y sin tecnicismos pesados para que el cliente final (dueño de la obra) entienda qué se hizo. No prometas nada que el dictado no diga.
+4. "clima": solo si lo mencionó ('soleado', 'lluvia', 'nublado'), si no null.
+5. "personal_activo": Número de operarios o ayudantes presentes si se mencionó, sino null.
+6. "incidencia": Si reportó problemas, retrasos o materiales rotos, resúmelo aquí, sino null.
 
 Devuelve ÚNICAMENTE un objeto JSON válido con estas claves:
 {
-  "etapa_id": string | null,
-  "cantidad_reportada": number,
-  "unidad": string | null,
+  "avances": [{ "etapa_id": string, "cantidad_reportada": number }],
   "nota_tecnica": string,
   "resumen_cliente": string,
   "clima": string | null,
@@ -123,23 +161,11 @@ Devuelve ÚNICAMENTE un objeto JSON válido con estas claves:
     })
 
     if (!chatRes.ok) {
-      const err = await chatRes.text()
-      return new Response(JSON.stringify({ error: `Error Groq LLM: ${err}` }), {
-        status: chatRes.status,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      })
+      throw new ApiError('internal', { message: 'No se pudo estructurar el reporte.' })
     }
 
     const chatData = await chatRes.json()
     const content = JSON.parse(chatData.choices[0].message.content)
-
-    return new Response(JSON.stringify(content), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  } catch (error: any) {
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    })
-  }
-})
+    return json(content)
+  }),
+)
