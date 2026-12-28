@@ -36,6 +36,7 @@ export interface MediaQueueItem {
   status: 'pending' | 'uploading' | 'done' | 'error'
   attempts: number
   createdAt: string
+  lastError?: string | null
 }
 
 // -----------------------------------------------------------------------------

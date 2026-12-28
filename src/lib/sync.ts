@@ -340,11 +340,12 @@ async function syncMediaQueue(userOrgId: string | null): Promise<{ synced: numbe
       await db.diario_fotos.update(foto.id, { storage_path: storagePath })
       await db.mediaQueue.update(item.id, { status: 'done' })
       synced += 1
-    } catch {
+    } catch (err) {
       failed += 1
       await db.mediaQueue.update(item.id, {
         status: 'error',
         attempts: (item.attempts ?? 0) + 1,
+        lastError: err instanceof Error ? err.message : 'No se pudo subir la foto',
       })
     }
   }
