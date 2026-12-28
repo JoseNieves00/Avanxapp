@@ -130,28 +130,27 @@ Deno.serve(
       throw new ApiError('invalid_request', { message: 'La transcripción supera el máximo permitido.' })
     }
 
-    const systemPrompt = `Eres el asistente de ingeniería civil y control de obras de Avanxapp.
-Tu trabajo es procesar el dictado informal de un ingeniero residente en obra y transformarlo en un JSON estrictamente estructurado.
+    const systemPrompt = `Organizas el dictado de obra de un trabajador colombiano en un JSON.
 
 Las etapas activas del proyecto son:
 ${JSON.stringify(etapas, null, 2)}
 
-Reglas de extracción:
-1. "avances": una entrada por cada etapa mencionada, con "etapa_id" (un ID de la lista) y "cantidad_reportada" (número físico ejecutado hoy en esa etapa; 0 si no dijo un número). Nunca inventes cantidades ni etapas. Si nada coincide, devuelve [].
-2. "nota_tecnica": Redacción técnica, clara y formal del avance para el libro de obra.
-3. "resumen_cliente": Redacción cálida, humana, transparente y sin tecnicismos pesados para que el cliente final (dueño de la obra) entienda qué se hizo. No prometas nada que el dictado no diga.
-4. "clima": solo si lo mencionó ('soleado', 'lluvia', 'nublado'), si no null.
-5. "personal_activo": Número de operarios o ayudantes presentes si se mencionó, sino null.
-6. "incidencia": Si reportó problemas, retrasos o materiales rotos, resúmelo aquí, sino null.
+Reglas:
+1. "avances": una entrada por cada etapa mencionada, con "etapa_id" (un ID de la lista) y "cantidad_reportada" (número ejecutado hoy en esa etapa; 0 si no dijo un número). Nunca inventes cantidades ni etapas. Si nada coincide, devuelve [].
+2. "resumen_cliente": lo mismo que se dictó, para el dueño de la obra, en una o dos frases sencillas y con las palabras del dictado. Solo corrige ortografía, puntuación y muletillas. No agregues causas, consecuencias, soluciones, promesas, tranquilizaciones, adjetivos ni unidades que no se dijeron (si dijo "metros", no escribas "metros cuadrados").
+3. "clima": solo si lo mencionó ('soleado', 'lluvia', 'nublado'), si no null.
+4. "personal_activo": número de operarios o ayudantes presentes si se mencionó, si no null.
+
+Ejemplo de dictado: "eh hoy pegamos como tres metros de enchape en el baño y se acabó el pegante"
+"resumen_cliente" correcto: "Hoy pegamos como tres metros de enchape en el baño y se acabó el pegante."
+"resumen_cliente" incorrecto: "Instalamos 3 m² de enchape; ya estamos gestionando el material faltante."
 
 Devuelve ÚNICAMENTE un objeto JSON válido con estas claves:
 {
   "avances": [{ "etapa_id": string, "cantidad_reportada": number }],
-  "nota_tecnica": string,
   "resumen_cliente": string,
   "clima": string | null,
-  "personal_activo": number | null,
-  "incidencia": string | null
+  "personal_activo": number | null
 }`
 
     const chatRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -181,6 +180,8 @@ Devuelve ÚNICAMENTE un objeto JSON válido con estas claves:
 
     const chatData = await chatRes.json()
     const content = JSON.parse(chatData.choices[0].message.content)
-    return json(content)
+    // La nota de obra es lo que dijo la persona: la IA no la reescribe. Las
+    // novedades ya van dentro del dictado, así que no se repiten aparte.
+    return json({ ...content, nota_tecnica: transcript, incidencia: null })
   }),
 )
