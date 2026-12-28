@@ -3,23 +3,14 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { RefreshCw } from 'lucide-react'
 import { PendientesDialog } from '@/components/pendientes-dialog'
 import { useOnlineStatus } from '@/hooks/use-online-status'
-import { db } from '@/lib/db'
+import { contarPendientes } from '@/lib/sesion'
 import { syncOutbox } from '@/lib/sync'
 
 export function ConnectionBadge() {
   const online = useOnlineStatus()
   const [syncing, setSyncing] = useState(false)
   const [verPendientes, setVerPendientes] = useState(false)
-  const pendingCount = useLiveQuery(
-    async () => {
-      const [outboxCount, mediaCount] = await Promise.all([
-        db.outbox.count(),
-        db.mediaQueue.where('status').anyOf(['pending', 'error', 'uploading']).count(),
-      ])
-      return outboxCount + mediaCount
-    },
-    [],
-  ) ?? 0
+  const pendingCount = useLiveQuery(contarPendientes, []) ?? 0
 
   async function sincronizar() {
     if (!online || syncing) return

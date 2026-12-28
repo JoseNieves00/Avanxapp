@@ -3,6 +3,7 @@ import type { EntityTable } from 'dexie'
 import { db, type OutboxItem, type SyncTable } from '@/lib/db'
 import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 import { useOnlineStatus } from '@/hooks/use-online-status'
+import { procesarReportesDeVoz } from '@/lib/voz'
 
 export interface SyncResult {
   synced: number
@@ -448,6 +449,11 @@ async function ejecutarSync(options: { pull?: boolean }): Promise<SyncResult> {
   if (options.pull) {
     await pullFromServer()
   }
+
+  // Aparte: transcribir puede tardar y no debe frenar lo demás.
+  void procesarReportesDeVoz().then((listos) => {
+    if (listos > 0) void syncOutbox()
+  })
 
   return { synced, failed, skipped: false }
 }

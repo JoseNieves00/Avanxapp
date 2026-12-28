@@ -306,6 +306,21 @@ export interface BorradorAudio {
   createdAt: string
 }
 
+/** Reporte dictado sin señal: espera en el teléfono hasta poder transcribirse. */
+export interface ReporteVoz {
+  id: string
+  obraId: string
+  audio: Blob
+  createdAt: string
+  avances: { etapaId: string; cantidad: number }[]
+  nota: string
+  clima: DiarioEntrada['clima']
+  personal: number
+  fotos: { id: string; blob: Blob }[]
+  intentos: number
+  lastError: string | null
+}
+
 /**
  * Base local (IndexedDB) con Dexie.
  */
@@ -326,6 +341,7 @@ class AvanxDatabase extends Dexie {
   declare outbox: EntityTable<OutboxItem, 'id'>
   declare mediaQueue: EntityTable<MediaQueueItem, 'id'>
   declare borradoresAudio: EntityTable<BorradorAudio, 'obraId'>
+  declare reportesVoz: EntityTable<ReporteVoz, 'id'>
 
   constructor() {
     super('avanxapp')
@@ -406,6 +422,7 @@ class AvanxDatabase extends Dexie {
     })
 
     this.version(13).stores({ borradoresAudio: 'obraId' })
+    this.version(14).stores({ reportesVoz: 'id, createdAt' })
   }
 }
 

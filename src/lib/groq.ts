@@ -22,6 +22,9 @@ export interface EstructuraReporteIA {
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY
 
+/** Con señal débil una petición puede quedar colgada y bloquear el reporte. */
+const limiteDeTiempo = () => AbortSignal.timeout?.(45_000)
+
 async function getSessionHeaders(): Promise<Record<string, string>> {
   const { data } = await supabase.auth.getSession()
   const accessToken = data.session?.access_token
@@ -53,6 +56,7 @@ export async function transcribirAudioConGroq(audioBlob: Blob): Promise<string> 
     method: 'POST',
     headers,
     body: formData,
+    signal: limiteDeTiempo(),
   })
   if (!res.ok) throw new Error(await mensajeDeError(res, 'No se pudo transcribir el audio.'))
   return ((await res.json()) as { text: string }).text
@@ -69,6 +73,7 @@ export async function estructurarReporteConGroq(
     method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' },
     body: JSON.stringify({ transcript, etapas }),
+    signal: limiteDeTiempo(),
   })
   if (!res.ok) throw new Error(await mensajeDeError(res, 'No se pudo organizar el reporte.'))
 

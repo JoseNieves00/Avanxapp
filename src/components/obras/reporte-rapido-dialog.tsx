@@ -40,6 +40,7 @@ const CLIMAS = [
 // Lo que salió bien no puede verse como una advertencia: la gente creía que había fallado.
 const DICTADO_LISTO = 'Listo, tu dictado quedó anotado. Revisa fases y cantidades y toca Guardar.'
 const DICTADO_SIN_FASE = 'Tu dictado quedó en la nota. Elige abajo la fase y la cantidad.'
+const DICTADO_PENDIENTE = 'Grabación lista. Toca Guardar: se transcribe y se envía sola cuando haya señal.'
 
 const claseSelect = 'h-12 w-full rounded-sm border border-gray-300 bg-white px-3 text-sm text-navy'
 
@@ -55,7 +56,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
   const [segundos, setSegundos] = useState(0)
   const [procesando, setProcesando] = useState(false)
   const [guardando, setGuardando] = useState(false)
-  const [guardado, setGuardado] = useState(false)
+  const [guardado, setGuardado] = useState<'listo' | 'voz' | null>(null)
   const [aviso, setAviso] = useState<string | null>(null)
   const [audioPendiente, setAudioPendiente] = useState<BorradorAudio | null>(null)
   const grabadora = useRef<MediaRecorder | null>(null)
@@ -92,9 +93,9 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
   const avances = filas
     .map((f) => ({ etapaId: f.etapaId, cantidad: parseFloat(f.cantidad) || 0 }))
     .filter((a) => a.etapaId && a.cantidad > 0)
-  const vacio = !avances.length && !nota.trim() && !fotos.length
+  const vacio = !avances.length && !nota.trim() && !fotos.length && !audioPendiente
   const hayCambios =
-    grabando || !vacio || !!personal || !!clima || filas.some((f) => f.etapaId || f.cantidad)
+    grabando || !!avances.length || !!nota.trim() || !!fotos.length || !!personal || !!clima || filas.some((f) => f.etapaId || f.cantidad)
 
   /** Un toque fuera del formulario no puede borrar lo que ya se llenó. */
   function cerrar() {
@@ -194,7 +195,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
         setNota(texto)
         setAviso(err instanceof Error ? err.message : 'No se pudo organizar el reporte. Revisa la nota.')
       } else {
-        setAviso('No se pudo transcribir. La grabación quedó guardada en este teléfono: reinténtalo cuando haya señal.')
+        setAviso(DICTADO_PENDIENTE)
       }
     } finally {
       setProcesando(false)
@@ -226,18 +227,26 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
 
     setGuardando(true)
     try {
-      await guardarReporte({
-        obraId,
-        avances,
-        nota,
-        resumenCliente,
-        clima: clima || null,
-        personal: parseInt(personal, 10) || 0,
-        fotos,
-        aprobado: supervisa,
-      })
+      const comun = { obraId, nota, clima: clima || null, personal: parseInt(personal, 10) || 0, fotos }
+      if (audioPendiente) {
+        await db.transaction('rw', db.reportesVoz, db.borradoresAudio, async () => {
+          await db.reportesVoz.add({
+            ...comun,
+            id: crypto.randomUUID(),
+            audio: audioPendiente.audio,
+            createdAt: audioPendiente.createdAt,
+            avances,
+            fotos: fotos.map(({ id, blob }) => ({ id, blob })),
+            intentos: 0,
+            lastError: null,
+          })
+          await db.borradoresAudio.delete(obraId)
+        })
+      } else {
+        await guardarReporte({ ...comun, avances, resumenCliente, aprobado: supervisa })
+      }
       void syncOutbox()
-      setGuardado(true)
+      setGuardado(audioPendiente ? 'voz' : 'listo')
     } catch {
       setAviso('No se pudo guardar en el teléfono. Revisa el espacio disponible e intenta de nuevo.')
     } finally {
@@ -249,8 +258,9 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
     return (
       <Dialog open onClose={onClose} title="Guardado en el teléfono">
         <p className="text-sm text-gray-600">
-          Se enviará solo cuando haya señal; el contador de arriba llega a cero cuando ya salió.
-          {supervisa ? '' : ' Un ingeniero debe aprobarlo antes de que sume al avance.'}
+          {guardado === 'voz'
+            ? 'La grabación se transcribe y se envía cuando haya señal y la app esté abierta. Queda por revisar: no suma al avance hasta que se apruebe.'
+            : `Se enviará solo cuando haya señal; el contador de arriba llega a cero cuando ya salió.${supervisa ? '' : ' Un ingeniero debe aprobarlo antes de que sume al avance.'}`}
         </p>
         <Button className="mt-4 w-full" onClick={onClose}>
           Listo
@@ -285,7 +295,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
 
         {aviso && (
           <Alert
-            variant={aviso === DICTADO_LISTO ? 'success' : aviso === DICTADO_SIN_FASE ? 'info' : 'warning'}
+            variant={aviso === DICTADO_LISTO ? 'success' : aviso === DICTADO_SIN_FASE || aviso === DICTADO_PENDIENTE ? 'info' : 'warning'}
             title={aviso}
           />
         )}
@@ -295,6 +305,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
             <p className="text-sm font-bold text-navy">
               Grabación sin transcribir ({new Date(audioPendiente.createdAt).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'medium', timeStyle: 'short' })})
             </p>
+            <p className="text-xs text-gray-600">Si tocas Guardar, se envía con el reporte y se transcribe sola.</p>
             <div className="flex gap-2">
               <Button variant="outline" className="flex-1" onClick={() => void borrarAudio()}>
                 Borrar

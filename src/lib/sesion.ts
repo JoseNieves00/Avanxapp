@@ -3,11 +3,12 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase'
 
 /** Cambios que todavía no han llegado al servidor. */
 export async function contarPendientes(): Promise<number> {
-  const [cambios, fotos] = await Promise.all([
+  const [cambios, voz, fotos] = await Promise.all([
     db.outbox.count(),
+    db.reportesVoz.count(),
     db.mediaQueue.where('status').anyOf(['pending', 'error', 'uploading']).count(),
   ])
-  return cambios + fotos
+  return cambios + voz + fotos
 }
 
 /**

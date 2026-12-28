@@ -17,6 +17,10 @@ export interface NuevoReporte {
   fotos: { id: string; blob: Blob }[]
   /** `false` cuando quien reporta necesita revisión (rol de campo). */
   aprobado: boolean
+  /** Cuándo pasó en la obra, si se envía después. */
+  capturedAt?: string
+  /** Reporte por voz del que sale: se retira de la cola en la misma transacción. */
+  vozId?: string
 }
 
 /** Cantidad y porcentaje de una fase tras sumar (o restar) un avance. */
@@ -50,8 +54,14 @@ export async function guardarReporte(reporte: NuevoReporte): Promise<void> {
 
   await db.transaction(
     'rw',
-    [db.diario_entradas, db.diario_fotos, db.mediaQueue, db.etapas, db.outbox],
+    [db.diario_entradas, db.diario_fotos, db.mediaQueue, db.etapas, db.outbox, db.reportesVoz],
     async () => {
+      if (reporte.vozId) {
+        // Otra pestaña ya lo envió, o se descartó mientras se transcribía.
+        if (!(await db.reportesVoz.get(reporte.vozId))) return
+        await db.reportesVoz.delete(reporte.vozId)
+      }
+
       const avances = reporte.avances.length ? reporte.avances : [{ etapaId: null, cantidad: 0 }]
       let primeraId = ''
 
@@ -69,7 +79,7 @@ export async function guardarReporte(reporte: NuevoReporte): Promise<void> {
           clima: reporte.clima ?? null,
           personal_activo: reporte.personal,
           estado_revision: estado,
-          captured_at: ahora,
+          captured_at: reporte.capturedAt ?? ahora,
           created_at: ahora,
         }
         primeraId ||= entrada.id
@@ -84,7 +94,7 @@ export async function guardarReporte(reporte: NuevoReporte): Promise<void> {
           entrada_id: primeraId,
           obra_id: reporte.obraId,
           local_blob: foto.blob,
-          captured_at: ahora,
+          captured_at: reporte.capturedAt ?? ahora,
         })
         await db.mediaQueue.add({
           entity: 'diario_foto',
