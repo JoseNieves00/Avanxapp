@@ -298,6 +298,13 @@ export interface Consumo {
   created_at: string
 }
 
+/** Grabación que todavía no se ha podido transcribir. Solo vive en el teléfono. */
+export interface BorradorAudio {
+  obraId: string
+  audio: Blob
+  createdAt: string
+}
+
 /**
  * Base local (IndexedDB) con Dexie.
  */
@@ -317,6 +324,7 @@ class AvanxDatabase extends Dexie {
   declare consumos: EntityTable<Consumo, 'id'>
   declare outbox: EntityTable<OutboxItem, 'id'>
   declare mediaQueue: EntityTable<MediaQueueItem, 'id'>
+  declare borradoresAudio: EntityTable<BorradorAudio, 'obraId'>
 
   constructor() {
     super('avanxapp')
@@ -395,6 +403,8 @@ class AvanxDatabase extends Dexie {
     this.version(12).stores({ etapa_avances: null }).upgrade(async (tx) => {
       await tx.table('outbox').where('table').equals('etapa_avances').delete()
     })
+
+    this.version(13).stores({ borradoresAudio: 'obraId' })
   }
 }
 

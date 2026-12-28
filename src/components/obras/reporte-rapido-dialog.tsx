@@ -4,7 +4,7 @@ import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
-import type { DiarioEntrada, Etapa } from '@/lib/db'
+import { db, type BorradorAudio, type DiarioEntrada, type Etapa } from '@/lib/db'
 import { comprimirFoto } from '@/lib/fotos'
 import { estructurarReporteConGroq, transcribirAudioConGroq } from '@/lib/groq'
 import { guardarReporte, sumarAvance } from '@/lib/reportes'
@@ -53,10 +53,17 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
   const [guardando, setGuardando] = useState(false)
   const [guardado, setGuardado] = useState(false)
   const [aviso, setAviso] = useState<string | null>(null)
+  const [audioPendiente, setAudioPendiente] = useState<BorradorAudio | null>(null)
   const grabadora = useRef<MediaRecorder | null>(null)
   const urls = useRef<string[]>([])
 
   useEffect(() => () => urls.current.forEach((url) => URL.revokeObjectURL(url)), [])
+
+  useEffect(() => {
+    void db.borradoresAudio.get(obraId).then((borrador) => {
+      if (borrador) setAudioPendiente((actual) => actual ?? borrador)
+    })
+  }, [obraId])
 
   useEffect(() => {
     if (!grabando) return
@@ -82,6 +89,14 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
     .map((f) => ({ etapaId: f.etapaId, cantidad: parseFloat(f.cantidad) || 0 }))
     .filter((a) => a.etapaId && a.cantidad > 0)
   const vacio = !avances.length && !nota.trim() && !fotos.length
+  const hayCambios =
+    grabando || !vacio || !!personal || !!clima || filas.some((f) => f.etapaId || f.cantidad)
+
+  /** Un toque fuera del formulario no puede borrar lo que ya se llenó. */
+  function cerrar() {
+    if (hayCambios && !confirm('¿Descartar este reporte? Lo que llenaste se pierde.')) return
+    onClose()
+  }
 
   async function alternarGrabacion() {
     if (grabando) {
@@ -89,6 +104,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
       setGrabando(false)
       return
     }
+    if (audioPendiente && !confirm('Hay una grabación sin transcribir. ¿Reemplazarla?')) return
     setAviso(null)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
@@ -100,7 +116,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
       }
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop())
-        void procesarAudio(new Blob(trozos, { type: recorder.mimeType || 'audio/webm' }))
+        void guardarYProcesar(new Blob(trozos, { type: recorder.mimeType || 'audio/webm' }))
       }
       recorder.start()
       setGrabando(true)
@@ -109,11 +125,38 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
     }
   }
 
+  /** La grabación queda en el teléfono antes de enviarla: sin señal no se pierde. */
+  async function guardarYProcesar(audio: Blob) {
+    const borrador = { obraId, audio, createdAt: new Date().toISOString() }
+    setAudioPendiente(borrador)
+    try {
+      await db.borradoresAudio.put(borrador)
+    } catch {
+      // Sin espacio en el teléfono: queda en memoria mientras el formulario siga abierto.
+    }
+    await procesarAudio(audio)
+  }
+
+  async function borrarAudio() {
+    setAudioPendiente(null)
+    await db.borradoresAudio.delete(obraId)
+  }
+
+  function reintentarAudio() {
+    if (!audioPendiente) return
+    if ((avances.length || nota.trim()) && !confirm('El dictado reemplaza las cantidades y la nota que escribiste. ¿Continuar?')) {
+      return
+    }
+    setAviso(null)
+    void procesarAudio(audioPendiente.audio)
+  }
+
   async function procesarAudio(audio: Blob) {
     setProcesando(true)
     let texto = ''
     try {
       texto = await transcribirAudioConGroq(audio)
+      await borrarAudio()
       const datos = await estructurarReporteConGroq(
         texto,
         etapas.map(({ id, nombre, unidad_medida, cantidad_total, cantidad_acumulada }) => ({
@@ -139,8 +182,12 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
       setAviso('Revisa las fases y cantidades antes de guardar.')
     } catch (err) {
       // Lo dictado no se pierde si solo falla la organización por IA.
-      if (texto) setNota(texto)
-      setAviso(err instanceof Error ? err.message : 'No se pudo procesar el audio. Escribe el reporte.')
+      if (texto) {
+        setNota(texto)
+        setAviso(err instanceof Error ? err.message : 'No se pudo organizar el reporte. Revisa la nota.')
+      } else {
+        setAviso('No se pudo transcribir. La grabación quedó guardada en este teléfono: reinténtalo cuando haya señal.')
+      }
     } finally {
       setProcesando(false)
     }
@@ -205,7 +252,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
   }
 
   return (
-    <Dialog open onClose={onClose} title="¿Qué se hizo hoy?" description="Dicta todo junto o llena los campos.">
+    <Dialog open onClose={cerrar} title="¿Qué se hizo hoy?" description="Dicta todo junto o llena los campos.">
       <div className="grid gap-4">
         <div className="rounded-md border border-orange/20 bg-orange/5 p-3 text-center">
           <button
@@ -229,6 +276,22 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
         </div>
 
         {aviso && <Alert variant="warning" title={aviso} />}
+
+        {audioPendiente && !procesando && !grabando && (
+          <div className="grid gap-2 rounded-sm border border-gray-200 bg-gray-50 p-3">
+            <p className="text-sm font-bold text-navy">
+              Grabación sin transcribir ({new Date(audioPendiente.createdAt).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'medium', timeStyle: 'short' })})
+            </p>
+            <div className="flex gap-2">
+              <Button variant="outline" className="flex-1" onClick={() => void borrarAudio()}>
+                Borrar
+              </Button>
+              <Button className="flex-1" onClick={reintentarAudio}>
+                Reintentar
+              </Button>
+            </div>
+          </div>
+        )}
 
         <div className="grid gap-2">
           <span className="text-xs font-bold text-gray-700">Avance por fase</span>
@@ -386,7 +449,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
         )}
 
         <div className="flex gap-2">
-          <Button variant="outline" className="w-1/3" onClick={onClose}>
+          <Button variant="outline" className="w-1/3" onClick={cerrar}>
             Cancelar
           </Button>
           <Button className="w-2/3" disabled={vacio || guardando || grabando || procesando} onClick={guardar}>

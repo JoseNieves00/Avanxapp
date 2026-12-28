@@ -23,6 +23,13 @@ export function Dialog({
   const titleId = useId()
   const descriptionId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  // `onClose` suele ser una función nueva en cada render. Si el efecto dependiera
+  // de ella, cada sincronización devolvería el cursor al primer campo.
+  const cerrarRef = useRef(onClose)
+
+  useEffect(() => {
+    cerrarRef.current = onClose
+  }, [onClose])
 
   useEffect(() => {
     if (!open) return
@@ -31,7 +38,7 @@ export function Dialog({
     document.body.style.overflow = 'hidden'
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') cerrarRef.current()
     }
     document.addEventListener('keydown', handleKeyDown)
 
@@ -47,7 +54,7 @@ export function Dialog({
       document.removeEventListener('keydown', handleKeyDown)
       window.clearTimeout(focusTimer)
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 
