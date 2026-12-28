@@ -79,7 +79,8 @@ export async function estructurarReporteConGroq(
     avances: (Array.isArray(datos.avances) ? datos.avances : []).filter(
       (a) => ids.has(a.etapa_id) && Number.isFinite(a.cantidad_reportada) && a.cantidad_reportada >= 0,
     ),
-    nota_tecnica: datos.nota_tecnica ?? transcript,
+    // La IA puede llenar las cantidades y dejar la nota vacía: lo dictado no se pierde.
+    nota_tecnica: datos.nota_tecnica?.trim() || transcript,
     resumen_cliente: datos.resumen_cliente ?? '',
     clima: datos.clima === 'soleado' || datos.clima === 'lluvia' || datos.clima === 'nublado' ? datos.clima : null,
     personal_activo: Number(datos.personal_activo) > 0 ? Number(datos.personal_activo) : null,

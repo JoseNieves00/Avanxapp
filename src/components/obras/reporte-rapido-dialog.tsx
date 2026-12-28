@@ -156,6 +156,10 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
     let texto = ''
     try {
       texto = await transcribirAudioConGroq(audio)
+      if (!texto.trim()) {
+        setAviso('No se entendió la grabación. Quedó guardada en este teléfono: reinténtalo o escribe el reporte.')
+        return
+      }
       await borrarAudio()
       const datos = await estructurarReporteConGroq(
         texto,
