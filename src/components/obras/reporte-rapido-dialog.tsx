@@ -37,6 +37,10 @@ const CLIMAS = [
   ['lluvia', 'Lluvia'],
 ] as const
 
+// Lo que salió bien no puede verse como una advertencia: la gente creía que había fallado.
+const DICTADO_LISTO = 'Listo, tu dictado quedó anotado. Revisa fases y cantidades y toca Guardar.'
+const DICTADO_SIN_FASE = 'Tu dictado quedó en la nota. Elige abajo la fase y la cantidad.'
+
 const claseSelect = 'h-12 w-full rounded-sm border border-gray-300 bg-white px-3 text-sm text-navy'
 
 function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
@@ -183,7 +187,7 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
       setResumenCliente(datos.resumen_cliente)
       if (datos.personal_activo) setPersonal(String(datos.personal_activo))
       if (datos.clima) setClima(datos.clima)
-      setAviso('Revisa las fases y cantidades antes de guardar.')
+      setAviso(datos.avances.length ? DICTADO_LISTO : DICTADO_SIN_FASE)
     } catch (err) {
       // Lo dictado no se pierde si solo falla la organización por IA.
       if (texto) {
@@ -279,7 +283,12 @@ function Formulario({ onClose, obraId, etapas }: ReporteRapidoDialogProps) {
           </p>
         </div>
 
-        {aviso && <Alert variant="warning" title={aviso} />}
+        {aviso && (
+          <Alert
+            variant={aviso === DICTADO_LISTO ? 'success' : aviso === DICTADO_SIN_FASE ? 'info' : 'warning'}
+            title={aviso}
+          />
+        )}
 
         {audioPendiente && !procesando && !grabando && (
           <div className="grid gap-2 rounded-sm border border-gray-200 bg-gray-50 p-3">
