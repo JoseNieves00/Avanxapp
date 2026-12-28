@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { History } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -19,42 +19,58 @@ const ESTADOS: Record<EstadoRevision, { texto: string; color: 'green' | 'orange'
   anulado: { texto: 'Anulado', color: 'gray' },
 }
 
-/** URL visible de cada foto: la copia local si existe; si no, una firmada del servidor. */
-function useUrlsDeFotos(fotos: DiarioFoto[] | undefined): Map<string, string> {
+/**
+ * URL visible de cada foto: la copia del teléfono y, si no hay o no abre, una firmada
+ * del servidor. Cada URL se crea una sola vez: la sincronización cambia la lista cada
+ * pocos segundos y revocarlas ahí dejaba las fotos en blanco.
+ */
+function useUrlsDeFotos(fotos: DiarioFoto[] | undefined) {
   const [urls, setUrls] = useState(new Map<string, string>())
+  const [fallidas, setFallidas] = useState(new Set<string>())
+  const locales = useRef(new Map<string, string>())
+
+  useEffect(() => {
+    const creadas = locales.current
+    return () => {
+      creadas.forEach((url) => URL.revokeObjectURL(url))
+      creadas.clear()
+    }
+  }, [])
 
   useEffect(() => {
     let activo = true
-    const locales: string[] = []
-    void (async () => {
-      const mapa = new Map<string, string>()
-      const remotas: DiarioFoto[] = []
-      for (const foto of fotos ?? []) {
-        if (foto.local_blob) {
-          const url = URL.createObjectURL(foto.local_blob)
-          locales.push(url)
-          mapa.set(foto.id, url)
-        } else if (foto.storage_path) {
-          remotas.push(foto)
-        }
+    const mapa = new Map<string, string>()
+    const remotas: DiarioFoto[] = []
+    for (const foto of fotos ?? []) {
+      if (foto.local_blob && !fallidas.has(foto.id)) {
+        const url = locales.current.get(foto.id) ?? URL.createObjectURL(foto.local_blob)
+        locales.current.set(foto.id, url)
+        mapa.set(foto.id, url)
+      } else if (foto.storage_path) {
+        remotas.push(foto)
       }
-      if (remotas.length && isSupabaseConfigured && navigator.onLine) {
-        const { data } = await supabase.storage
-          .from('obra-fotos')
-          .createSignedUrls(remotas.map((f) => f.storage_path!), 3600)
-        data?.forEach((firmada, i) => {
-          if (firmada.signedUrl) mapa.set(remotas[i].id, firmada.signedUrl)
+    }
+    // Las del teléfono se muestran sin esperar a la red.
+    setUrls(new Map(mapa))
+    if (remotas.length && isSupabaseConfigured && navigator.onLine) {
+      void supabase.storage
+        .from('obra-fotos')
+        .createSignedUrls(remotas.map((f) => f.storage_path!), 3600)
+        .then(({ data }) => {
+          data?.forEach((firmada, i) => {
+            if (firmada.signedUrl) mapa.set(remotas[i].id, firmada.signedUrl)
+          })
+          if (activo) setUrls(new Map(mapa))
         })
-      }
-      if (activo) setUrls(mapa)
-    })()
+    }
     return () => {
       activo = false
-      locales.forEach((url) => URL.revokeObjectURL(url))
     }
-  }, [fotos])
+  }, [fotos, fallidas])
 
-  return urls
+  const marcarFallida = (id: string) => setFallidas((prev) => (prev.has(id) ? prev : new Set(prev).add(id)))
+
+  return { urls, marcarFallida }
 }
 
 export function BitacoraCard({
@@ -69,7 +85,7 @@ export function BitacoraCard({
   supervisa: boolean
 }) {
   const fotos = useLiveQuery(() => db.diario_fotos.where('obra_id').equals(obraId).toArray(), [obraId])
-  const urls = useUrlsDeFotos(fotos)
+  const { urls, marcarFallida } = useUrlsDeFotos(fotos)
   const [editando, setEditando] = useState<DiarioEntrada | null>(null)
   const [visibles, setVisibles] = useState(10)
 
@@ -144,6 +160,7 @@ export function BitacoraCard({
                       <a key={f.id} href={urls.get(f.id)} target="_blank" rel="noreferrer">
                         <img
                           src={urls.get(f.id)}
+                          onError={() => marcarFallida(f.id)}
                           alt={`Foto ${i + 1} del reporte`}
                           className="h-24 w-full rounded-sm border object-cover"
                         />
