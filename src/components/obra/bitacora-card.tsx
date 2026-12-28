@@ -197,6 +197,17 @@ function CorregirDialog({ reporte, onClose }: { reporte: DiarioEntrada; onClose:
   const [nota, setNota] = useState(reporte.nota_tecnica)
   const [resumen, setResumen] = useState(reporte.resumen_cliente_ia ?? '')
 
+  const hayCambios =
+    cantidad !== String(reporte.cantidad_reportada) ||
+    nota !== reporte.nota_tecnica ||
+    resumen !== (reporte.resumen_cliente_ia ?? '')
+
+  /** Un toque fuera no puede botar la corrección sin avisar. */
+  function cerrar() {
+    if (hayCambios && !confirm('¿Descartar los cambios? La corrección no se ha guardado.')) return
+    onClose()
+  }
+
   async function guardar() {
     await revisarReporte(reporte.id, {
       cantidad: reporte.etapa_id ? parseFloat(cantidad) || 0 : undefined,
@@ -208,7 +219,7 @@ function CorregirDialog({ reporte, onClose }: { reporte: DiarioEntrada; onClose:
   }
 
   return (
-    <Dialog open onClose={onClose} title="Corregir reporte" description="La versión anterior queda en el historial.">
+    <Dialog open onClose={cerrar} title="Corregir reporte" description="La versión anterior queda en el historial.">
       <div className="grid gap-3">
         {reporte.etapa_id && (
           <Field label="Cantidad ejecutada" htmlFor="cor-cant">
