@@ -2,11 +2,21 @@ import { createClient } from '@supabase/supabase-js'
 import { exigirCuentaActiva } from '../_shared/cuenta.ts'
 import { ApiError } from '../_shared/errors.ts'
 import { handler, json, parseAllowedOrigins, readJson } from '../_shared/http.ts'
+import { logError } from '../_shared/log.ts'
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MB
 const MAX_TRANSCRIPT_CHARS = 8000
+// Groq retira modelos: ver https://console.groq.com/docs/deprecations
+const MODELO_TRANSCRIPCION = 'whisper-large-v3-turbo'
+const MODELO_REPORTE = 'openai/gpt-oss-120b'
 const RATE_LIMIT_WINDOW_MS = 60_000
 const RATE_LIMIT_MAX_REQUESTS = 20
+
+/** Solo estado y código de Groq: nunca el dictado ni la clave. */
+async function registrarFallo(paso: string, res: Response): Promise<void> {
+  const cuerpo = (await res.json().catch(() => null)) as { error?: { code?: string } } | null
+  logError('groq-ia', 'Groq rechazó la solicitud', { paso, estado: res.status, codigo: cuerpo?.error?.code })
+}
 
 const userBuckets = new Map<string, { count: number; resetAt: number }>()
 
@@ -87,7 +97,7 @@ Deno.serve(
 
       const groqFormData = new FormData()
       groqFormData.append('file', audioFile)
-      groqFormData.append('model', 'whisper-large-v3-turbo')
+      groqFormData.append('model', MODELO_TRANSCRIPCION)
       groqFormData.append('language', 'es')
       groqFormData.append('response_format', 'json')
 
@@ -98,6 +108,7 @@ Deno.serve(
       })
 
       if (!whisperRes.ok) {
+        await registrarFallo('transcripción', whisperRes)
         throw new ApiError('internal', { message: 'No se pudo transcribir el audio.' })
       }
 
@@ -150,7 +161,10 @@ Devuelve ÚNICAMENTE un objeto JSON válido con estas claves:
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
+        model: MODELO_REPORTE,
+        // Modelo con razonamiento: poco esfuerzo y sin devolverlo, el reporte es corto.
+        reasoning_effort: 'low',
+        include_reasoning: false,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: transcript },
@@ -161,6 +175,7 @@ Devuelve ÚNICAMENTE un objeto JSON válido con estas claves:
     })
 
     if (!chatRes.ok) {
+      await registrarFallo('estructuración', chatRes)
       throw new ApiError('internal', { message: 'No se pudo estructurar el reporte.' })
     }
 

@@ -14,7 +14,7 @@ Fuente de verdad entre el frontend (`src/`) y las Edge Functions (`supabase/func
 ### `POST /functions/v1/groq-ia` (y `/transcribe`)
 - **Auth**: JWT de usuario obligatorio (`401 unauthorized` si falta o es inválido). Rate-limit por usuario.
 - **`POST /groq-ia/transcribe`** (`multipart/form-data`, campo `file`): transcribe audio (máx. 10 MB) con `whisper-large-v3-turbo` → `{ text }`.
-- **`POST /groq-ia`** (`application/json`, `{ transcript, etapas }`): estructura el reporte con `llama-3.3-70b-versatile` → `{ avances: [{ etapa_id, cantidad_reportada }], nota_tecnica, resumen_cliente, clima, personal_activo, incidencia }` (un reporte puede mover varias fases; la unidad es la de cada fase). Sin servidor la app muestra error: no inventa texto.
+- **`POST /groq-ia`** (`application/json`, `{ transcript, etapas }`): estructura el reporte con `openai/gpt-oss-120b` → `{ avances: [{ etapa_id, cantidad_reportada }], nota_tecnica, resumen_cliente, clima, personal_activo, incidencia }` (un reporte puede mover varias fases; la unidad es la de cada fase). Sin servidor la app muestra error: no inventa texto.
 
 ### `POST /functions/v1/owner-link`
 - **Auth**: JWT de usuario con rol `org_admin` o `ingeniero` en la organización de la obra (o `is_super_admin`).
