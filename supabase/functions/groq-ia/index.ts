@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { exigirCuentaActiva } from '../_shared/cuenta.ts'
+import { sinEcoDelVocabulario, VOCABULARIO_OBRA } from '../_shared/dictado.ts'
 import { ApiError } from '../_shared/errors.ts'
 import { handler, json, parseAllowedOrigins, readJson } from '../_shared/http.ts'
 import { logError } from '../_shared/log.ts'
@@ -99,6 +100,7 @@ Deno.serve(
       groqFormData.append('file', audioFile)
       groqFormData.append('model', MODELO_TRANSCRIPCION)
       groqFormData.append('language', 'es')
+      groqFormData.append('prompt', VOCABULARIO_OBRA)
       groqFormData.append('response_format', 'json')
 
       const whisperRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -113,7 +115,7 @@ Deno.serve(
       }
 
       const whisperData = await whisperRes.json()
-      return json({ text: whisperData.text })
+      return json({ text: sinEcoDelVocabulario(String(whisperData.text ?? '')) })
     }
 
     // --------------------------------------------------------------------------
