@@ -34,16 +34,26 @@ export async function estadoRecordatorios(): Promise<EstadoRecordatorios> {
   return Notification.permission === 'granted' && (await suscripcionActual()) ? 'activo' : 'inactivo'
 }
 
+const AUN_INSTALANDO = 'La app aún se está instalando. Espera un minuto con señal e intenta de nuevo.'
+
+/** La primera vez, la app sigue instalándose un rato: no basta con que esté registrada. */
+function registroActivo(): Promise<ServiceWorkerRegistration> {
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise<never>((_, rechazar) => setTimeout(() => rechazar(new Error(AUN_INSTALANDO)), 30_000)),
+  ])
+}
+
 /** Debe llamarse desde un toque: el iPhone no muestra el permiso de otra forma. */
 export async function activarRecordatorios(): Promise<void> {
   if ((await Notification.requestPermission()) !== 'granted') return
-  const registro = await navigator.serviceWorker.getRegistration()
-  if (!registro) throw new Error('La app aún se está instalando. Ciérrala, ábrela e intenta de nuevo.')
-
-  const suscripcion = await registro.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: VAPID_PUBLIC_KEY,
-  })
+  const registro = await registroActivo()
+  const suscripcion = await registro.pushManager
+    .subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY })
+    .catch(() => {
+      // El mensaje del navegador llega en inglés.
+      throw new Error('El teléfono no permitió activarlos. Cierra la app, ábrela e intenta de nuevo.')
+    })
   const { data } = await supabase.auth.getSession()
   const { error } = await supabase
     .from('suscripciones_push')
