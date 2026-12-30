@@ -18,6 +18,7 @@ import {
   UploadCloud,
   Users,
 } from 'lucide-react'
+import { RecordatorioGuia } from '@/components/recordatorio-guia'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardTitle } from '@/components/ui/card'
@@ -409,15 +410,18 @@ function CuentaPage() {
 
   if (rolActual === 'campo' || rolActual === 'cliente') {
     return (
-      <Card className="grid gap-3">
-        <CardTitle className="text-base text-navy">Mi cuenta</CardTitle>
-        <CardDescription>
-          Rol: {etiquetaRol(rolActual)}. La empresa y el equipo los configura el administrador.
-        </CardDescription>
-        <Button variant="outline" onClick={handleCerrarSesion}>
-          <LogOut className="size-4" /> Salir de la cuenta
-        </Button>
-      </Card>
+      <div className="grid gap-6">
+        {permisos.reporta && <RecordatorioGuia />}
+        <Card className="grid gap-3">
+          <CardTitle className="text-base text-navy">Mi cuenta</CardTitle>
+          <CardDescription>
+            Rol: {etiquetaRol(rolActual)}. La empresa y el equipo los configura el administrador.
+          </CardDescription>
+          <Button variant="outline" onClick={handleCerrarSesion}>
+            <LogOut className="size-4" /> Salir de la cuenta
+          </Button>
+        </Card>
+      </div>
     )
   }
 
@@ -987,6 +991,8 @@ function CuentaPage() {
       </Card>
 
       {/* TARJETA 5: SESIÓN Y SEGURIDAD */}
+      {permisos.reporta && <RecordatorioGuia />}
+
       <Card className="flex items-center justify-between border-red-100 bg-red-50/30 p-4 shadow-soft">
         <div>
           <CardTitle className="text-sm font-bold text-navy">Cierre de Sesión</CardTitle>

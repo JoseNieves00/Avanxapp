@@ -6,6 +6,7 @@ import { CrearObraDialog } from '@/components/obras/crear-obra-dialog'
 import { ObraCard } from '@/components/obras/obra-card'
 import { OnboardingWizard } from '@/components/obras/onboarding-wizard'
 import { ReporteRapidoDialog } from '@/components/obras/reporte-rapido-dialog'
+import { RecordatorioGuia } from '@/components/recordatorio-guia'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -241,6 +242,8 @@ function ObrasPage() {
 
       {!cargando && obras.length > 0 && (
         <>
+          {reporta && <RecordatorioGuia descartable />}
+
           {/* Acción rápida de campo: Reportar hoy en 1 toque */}
           {(() => {
             const obrasActivas = obras.filter(

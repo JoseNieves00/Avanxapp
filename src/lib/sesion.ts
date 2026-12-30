@@ -1,4 +1,5 @@
 import { db } from '@/lib/db'
+import { desactivarRecordatorios } from '@/lib/push'
 import { supabase, isSupabaseConfigured } from '@/lib/supabase'
 
 /** Cambios que todavía no han llegado al servidor. */
@@ -16,11 +17,15 @@ export async function contarPendientes(): Promise<number> {
  * persona que entre en este teléfono no vea los de otra empresa.
  */
 export async function cerrarSesion(): Promise<void> {
+  // Con la sesión abierta, para poder borrar la suscripción. Nunca impide salir.
+  await desactivarRecordatorios().catch(() => {})
   if (isSupabaseConfigured) await supabase.auth.signOut()
   await borrarDatosLocales()
 }
 
 async function borrarDatosLocales(): Promise<void> {
+  // Cubre a quien dejó la sesión vencida sin salir.
+  await desactivarRecordatorios().catch(() => {})
   await Promise.all(db.tables.map((tabla) => tabla.clear()))
   for (const clave of Object.keys(localStorage)) {
     if (clave.startsWith('avanx_')) localStorage.removeItem(clave)

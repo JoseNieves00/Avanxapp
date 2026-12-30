@@ -51,6 +51,13 @@ Fuente de verdad entre el frontend (`src/`) y las Edge Functions (`supabase/func
 
 ---
 
+### `POST /functions/v1/daily-reminder`
+Solo la llama el cron (cabecera `x-cron-secret` = `REMINDER_CRON_SECRET`). Envía un Web Push sin contenido
+a quien activó el recordatorio, puede reportar, tiene una obra activa y no ha enviado reporte hoy (Bogotá).
+Respuesta: `{ ok, enviados, fallidos }`. Corre de lunes a sábado a las 5:00 p. m.
+
+La app registra cada teléfono en `suscripciones_push` (PostgREST, RLS: cada quien ve y maneja solo las suyas).
+
 ## 3. Tablas sincronizadas vía PostgREST (`src/lib/sync.ts`)
 Con JWT de sesión y RLS activo:
 - Push + Pull: `organizaciones`, `obras`, `obra_etapas`, `diario_obra_entradas`, `diario_fotos`, `obra_adicionales`, `obra_compras`, `obra_incidencias`, `proveedores`, `materiales`, `consumos`.
@@ -67,3 +74,6 @@ Con JWT de sesión y RLS activo:
 - `GROQ_API_KEY`
 - `CRON_SECRET` (para `weekly-digest`)
 - `AUTH_EMAIL_DOMAIN` (opcional, por defecto `tel.avanxapp.invalid`)
+
+Recordatorios: `VAPID_PRIVATE_JWK` y `REMINDER_CRON_SECRET` (los crea `scripts/configurar-recordatorios.mjs`,
+que también guarda `recordatorio_cron` en Vault).
