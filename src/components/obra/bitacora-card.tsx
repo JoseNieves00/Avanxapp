@@ -88,21 +88,18 @@ export function BitacoraCard({
   const { urls, marcarFallida } = useUrlsDeFotos(fotos)
   const [editando, setEditando] = useState<DiarioEntrada | null>(null)
   const [visibles, setVisibles] = useState(10)
+  const [confirmando, setConfirmando] = useState<{ reporte: DiarioEntrada; estado: 'devuelto' | 'anulado' } | null>(null)
 
   const porRevisar = reportes.filter((r) => r.estado_revision === 'pendiente')
-  // Lo pendiente va primero para que no se quede sin revisar.
-  const ordenados = [...porRevisar, ...reportes.filter((r) => r.estado_revision !== 'pendiente')]
+  // Arriba lo que espera algo de quien mira: revisar, o (a quien reporta) lo devuelto.
+  const primero: EstadoRevision[] = supervisa ? ['pendiente'] : ['devuelto', 'pendiente']
+  const turno = (r: DiarioEntrada) => {
+    const i = primero.indexOf(r.estado_revision ?? 'aprobado')
+    return i < 0 ? primero.length : i
+  }
+  const ordenados = [...reportes].sort((a, b) => turno(a) - turno(b))
 
-  async function cambiarEstado(reporte: DiarioEntrada, estado: EstadoRevision) {
-    if (estado === 'anulado' && !confirm('¿Anular este reporte? Deja de contar en el avance y no se puede deshacer.')) {
-      return
-    }
-    let motivo: string | undefined
-    if (estado === 'devuelto') {
-      const respuesta = prompt('¿Qué debe corregir quien reportó?')
-      if (respuesta === null) return
-      motivo = respuesta
-    }
+  async function cambiarEstado(reporte: DiarioEntrada, estado: EstadoRevision, motivo?: string) {
     await revisarReporte(reporte.id, { estado, motivo })
     void syncOutbox()
   }
@@ -177,7 +174,7 @@ export function BitacoraCard({
                       </Button>
                     )}
                     {estado === 'pendiente' && (
-                      <Button variant="ghost" className="min-h-9 h-9 text-xs" onClick={() => cambiarEstado(r, 'devuelto')}>
+                      <Button variant="ghost" className="min-h-9 h-9 text-xs" onClick={() => setConfirmando({ reporte: r, estado: 'devuelto' })}>
                         Devolver
                       </Button>
                     )}
@@ -187,7 +184,7 @@ export function BitacoraCard({
                     <Button
                       variant="ghost"
                       className="min-h-9 h-9 text-xs text-danger"
-                      onClick={() => cambiarEstado(r, 'anulado')}
+                      onClick={() => setConfirmando({ reporte: r, estado: 'anulado' })}
                     >
                       Anular
                     </Button>
@@ -205,7 +202,78 @@ export function BitacoraCard({
       )}
 
       {editando && <CorregirDialog reporte={editando} onClose={() => setEditando(null)} />}
+      {confirmando?.estado === 'devuelto' && (
+        <DevolverDialog
+          onClose={() => setConfirmando(null)}
+          onDevolver={(motivo) => {
+            setConfirmando(null)
+            void cambiarEstado(confirmando.reporte, 'devuelto', motivo)
+          }}
+        />
+      )}
+      {confirmando?.estado === 'anulado' && (
+        <Dialog
+          open
+          onClose={() => setConfirmando(null)}
+          title="¿Anular este reporte?"
+          description="Deja de contar en el avance y no se puede deshacer."
+        >
+          <div className="grid grid-cols-2 gap-2">
+            <Button variant="ghost" onClick={() => setConfirmando(null)}>
+              Cancelar
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmando(null)
+                void cambiarEstado(confirmando.reporte, 'anulado')
+              }}
+            >
+              Anular
+            </Button>
+          </div>
+        </Dialog>
+      )}
     </Card>
+  )
+}
+
+const MOTIVOS_FRECUENTES = ['Falta la foto', 'Revisa la cantidad', 'La nota está incompleta']
+
+function DevolverDialog({ onClose, onDevolver }: { onClose: () => void; onDevolver: (motivo: string) => void }) {
+  const [motivo, setMotivo] = useState('')
+
+  return (
+    <Dialog open onClose={onClose} title="Devolver reporte" description="Quien reportó verá este motivo.">
+      <div className="grid gap-3">
+        <div className="flex flex-wrap gap-2">
+          {MOTIVOS_FRECUENTES.map((texto) => (
+            <button
+              key={texto}
+              type="button"
+              aria-pressed={motivo === texto}
+              onClick={() => setMotivo(texto)}
+              className={`min-h-9 rounded-full border px-3 text-xs font-bold ${
+                motivo === texto ? 'border-navy bg-navy text-white' : 'border-gray-300 text-navy hover:bg-gray-100'
+              }`}
+            >
+              {texto}
+            </button>
+          ))}
+        </div>
+        <Field label="¿Qué debe corregir?" htmlFor="dev-motivo">
+          <textarea id="dev-motivo" rows={3} value={motivo} onChange={(e) => setMotivo(e.target.value)} className="w-full rounded-sm border border-gray-300 p-2 text-sm" />
+        </Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button onClick={() => onDevolver(motivo)} disabled={!motivo.trim()}>
+            Devolver
+          </Button>
+        </div>
+      </div>
+    </Dialog>
   )
 }
 
