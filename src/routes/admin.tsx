@@ -706,7 +706,7 @@ function AdminPage() {
                       <th className="px-4 py-3.5">Cupo de Obras</th>
                       <th className="px-4 py-3.5">Identificador (Slug)</th>
                       <th className="px-4 py-3.5">Estado</th>
-                      <th className="px-5 py-3.5 text-right">Acciones</th>
+                      <th className="px-5 py-3.5 text-right">Interruptor de Servicio</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-medium">
@@ -726,6 +726,15 @@ function AdminPage() {
                               <span className="text-xs text-slate-400">
                                 {org.nit_rut ? `NIT: ${org.nit_rut}` : 'Sin NIT'}
                               </span>
+                              {isSupabaseConfigured && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEmpresaInvitar(org)}
+                                  className="mt-1.5 flex min-h-9 items-center gap-1.5 text-xs font-bold whitespace-nowrap text-orange hover:underline"
+                                >
+                                  <UserPlus className="size-3.5" /> Invitar administrador
+                                </button>
+                              )}
                             </td>
 
                             <td className="px-4 py-3.5">
@@ -767,16 +776,6 @@ function AdminPage() {
                             </td>
 
                             <td className="px-5 py-3.5 text-right">
-                              <div className="flex justify-end gap-2">
-                              {isSupabaseConfigured && (
-                                <Button
-                                  variant="outline"
-                                  onClick={() => setEmpresaInvitar(org)}
-                                  className="h-8 min-h-8 gap-1.5 border-slate-700 bg-slate-900 px-3 text-xs font-bold text-slate-300 hover:border-orange hover:text-orange"
-                                >
-                                  <UserPlus className="size-3.5" /> Invitar administrador
-                                </Button>
-                              )}
                               <Button
                                 variant="outline"
                                 onClick={() => toggleEstado(org)}
@@ -789,7 +788,6 @@ function AdminPage() {
                                 <Power className="size-3.5" />
                                 {org.estado === 'activa' ? 'Suspender Servicio' : 'Activar Servicio'}
                               </Button>
-                              </div>
                             </td>
                           </tr>
                         )
