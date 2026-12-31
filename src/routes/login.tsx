@@ -6,6 +6,7 @@ import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/input'
 import { mustChangePassword, resolveLoginEmail, useAuthSession } from '@/lib/auth'
+import { AVISO_RETIRADO } from '@/lib/membresia'
 import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 
 export const Route = createFileRoute('/login')({
@@ -20,6 +21,7 @@ function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [retirado, setRetirado] = useState(() => sessionStorage.getItem(AVISO_RETIRADO) === '1')
 
   useEffect(() => {
     if (sessionLoading || !session) return
@@ -49,6 +51,8 @@ function LoginPage() {
     }
 
     setError(null)
+    sessionStorage.removeItem(AVISO_RETIRADO)
+    setRetirado(false)
     setSubmitting(true)
     try {
       const { data, error: authError } = await supabase.auth.signInWithPassword({
@@ -86,6 +90,14 @@ function LoginPage() {
       <p className="mt-1 mb-6 text-sm text-gray-500">
         Usa el teléfono o correo con el que te registró el administrador.
       </p>
+
+      {retirado && (
+        <Alert
+          variant="danger"
+          title="Ya no haces parte del equipo de esa empresa. Borramos sus datos de este teléfono."
+          className="mb-4"
+        />
+      )}
 
       <form className="grid gap-4" onSubmit={handleSubmit} noValidate>
         <Field label="Teléfono o correo" htmlFor="phone">

@@ -1,6 +1,8 @@
 import { useEffect } from 'react'
 import type { EntityTable } from 'dexie'
 import { db, type OutboxItem, type SyncTable } from '@/lib/db'
+import { AVISO_RETIRADO, fueRetirado } from '@/lib/membresia'
+import { cerrarSesion } from '@/lib/sesion'
 import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { procesarReportesDeVoz } from '@/lib/voz'
@@ -419,6 +421,13 @@ async function ejecutarSync(options: { pull?: boolean }): Promise<SyncResult> {
   const { data: sessionData } = await supabase.auth.getSession()
   const userId = sessionData.session?.user?.id
   if (!userId) {
+    return { synced: 0, failed: 0, skipped: true }
+  }
+
+  // Sacado del equipo: lo guardado aquí ya no le corresponde y el servidor no lo recibiría.
+  if (await fueRetirado(userId)) {
+    sessionStorage.setItem(AVISO_RETIRADO, '1')
+    await cerrarSesion()
     return { synced: 0, failed: 0, skipped: true }
   }
 
