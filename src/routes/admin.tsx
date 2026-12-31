@@ -16,8 +16,10 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  UserPlus,
   X,
 } from 'lucide-react'
+import { InvitarAdminDialog } from '@/components/admin/invitar-admin-dialog'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
@@ -215,6 +217,7 @@ function AdminPage() {
   // Modales
   const [modalEmpresa, setModalEmpresa] = useState(false)
   const [modalPlan, setModalPlan] = useState(false)
+  const [empresaInvitar, setEmpresaInvitar] = useState<Organizacion | null>(null)
 
   // Formulario Empresa
   const [nombreEmpresa, setNombreEmpresa] = useState('')
@@ -703,7 +706,7 @@ function AdminPage() {
                       <th className="px-4 py-3.5">Cupo de Obras</th>
                       <th className="px-4 py-3.5">Identificador (Slug)</th>
                       <th className="px-4 py-3.5">Estado</th>
-                      <th className="px-5 py-3.5 text-right">Interruptor de Servicio</th>
+                      <th className="px-5 py-3.5 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-medium">
@@ -764,6 +767,16 @@ function AdminPage() {
                             </td>
 
                             <td className="px-5 py-3.5 text-right">
+                              <div className="flex justify-end gap-2">
+                              {isSupabaseConfigured && (
+                                <Button
+                                  variant="outline"
+                                  onClick={() => setEmpresaInvitar(org)}
+                                  className="h-8 min-h-8 gap-1.5 border-slate-700 bg-slate-900 px-3 text-xs font-bold text-slate-300 hover:border-orange hover:text-orange"
+                                >
+                                  <UserPlus className="size-3.5" /> Invitar administrador
+                                </Button>
+                              )}
                               <Button
                                 variant="outline"
                                 onClick={() => toggleEstado(org)}
@@ -776,6 +789,7 @@ function AdminPage() {
                                 <Power className="size-3.5" />
                                 {org.estado === 'activa' ? 'Suspender Servicio' : 'Activar Servicio'}
                               </Button>
+                              </div>
                             </td>
                           </tr>
                         )
@@ -868,6 +882,10 @@ function AdminPage() {
           </div>
         )}
       </main>
+
+      {empresaInvitar && (
+        <InvitarAdminDialog empresa={empresaInvitar} onClose={() => setEmpresaInvitar(null)} />
+      )}
 
       {/* MODAL 1: DAR DE ALTA EMPRESA */}
       <Dialog
