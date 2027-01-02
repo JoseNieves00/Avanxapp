@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { MessageCircle } from 'lucide-react'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/input'
 import type { Organizacion } from '@/lib/db'
 import { invitarMiembroEquipo } from '@/lib/equipo'
+import { enlaceWhatsApp, mensajeInvitacion } from '@/lib/invitacion'
 
 /** Primer acceso de una empresa: después, su administrador invita al resto desde Cuenta. */
 export function InvitarAdminDialog({ empresa, onClose }: { empresa: Organizacion; onClose: () => void }) {
@@ -13,7 +15,10 @@ export function InvitarAdminDialog({ empresa, onClose }: { empresa: Organizacion
   const [enviando, setEnviando] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [creado, setCreado] = useState<{ clave: string | null } | null>(null)
-  const [copiada, setCopiada] = useState(false)
+  const [copiado, setCopiado] = useState(false)
+  const [entregada, setEntregada] = useState(false)
+
+  const invitacion = () => ({ nombre: nombre.trim(), identifier: identifier.trim(), clave: creado?.clave ?? null })
 
   async function invitar(event: React.FormEvent) {
     event.preventDefault()
@@ -36,7 +41,7 @@ export function InvitarAdminDialog({ empresa, onClose }: { empresa: Organizacion
 
   /** La contraseña temporal se muestra una sola vez: un toque fuera no puede botarla. */
   function cerrar() {
-    if (creado?.clave && !copiada && !confirm('¿Ya anotaste la contraseña temporal? No se vuelve a mostrar.')) return
+    if (creado?.clave && !entregada && !confirm('¿Cerrar sin enviar el acceso? La contraseña temporal no se vuelve a mostrar.')) return
     onClose()
   }
 
@@ -45,28 +50,36 @@ export function InvitarAdminDialog({ empresa, onClose }: { empresa: Organizacion
       {creado ? (
         <div className="grid gap-3">
           <Alert variant="success" title={`${nombre.trim()} ya administra esta empresa.`} />
-          {creado.clave ? (
-            <>
-              <p className="text-sm text-gray-600">
-                Entrégale esta contraseña temporal. Deberá cambiarla al entrar y no se vuelve a mostrar.
-              </p>
-              <p className="rounded-sm border border-gray-200 bg-gray-50 p-3 text-center font-mono text-lg font-bold text-navy select-all">
-                {creado.clave}
-              </p>
-              <Button
-                variant="outline"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(creado.clave!)
-                  setCopiada(true)
-                }}
-              >
-                {copiada ? '✓ Copiada' : 'Copiar contraseña'}
-              </Button>
-            </>
-          ) : (
-            <p className="text-sm text-gray-600">Ya tenía cuenta: entra con su contraseña de siempre.</p>
+          <p className="text-sm text-gray-600">
+            {creado.clave
+              ? 'Envíale el acceso ahora: la contraseña temporal no se vuelve a mostrar.'
+              : 'Ya tenía cuenta: entra con su contraseña de siempre.'}
+          </p>
+          {creado.clave && (
+            <p className="rounded-sm border border-gray-200 bg-gray-50 p-3 text-center font-mono text-lg font-bold text-navy select-all">
+              {creado.clave}
+            </p>
           )}
-          <Button onClick={cerrar}>Listo</Button>
+          <Button
+            className="bg-emerald-600 text-white hover:bg-emerald-700"
+            onClick={() => {
+              window.open(enlaceWhatsApp(invitacion(), window.location.origin), '_blank')
+              setEntregada(true)
+            }}
+          >
+            <MessageCircle className="size-4" /> Enviar por WhatsApp
+          </Button>
+          <Button
+            variant="outline"
+            onClick={async () => {
+              await navigator.clipboard.writeText(mensajeInvitacion(invitacion(), window.location.origin))
+              setEntregada(true)
+              setCopiado(true)
+            }}
+          >
+            {copiado ? '✓ Copiado' : 'Copiar mensaje'}
+          </Button>
+          <Button variant="ghost" onClick={cerrar}>Listo</Button>
         </div>
       ) : (
         <form className="grid gap-3" onSubmit={invitar}>

@@ -45,6 +45,7 @@ import {
   type RolOrganizacion,
 } from '@/lib/equipo'
 import { usePermisos } from '@/lib/rol'
+import { enlaceWhatsApp } from '@/lib/invitacion'
 import { cerrarSesion, contarPendientes } from '@/lib/sesion'
 import { isSupabaseConfigured } from '@/lib/supabase'
 
@@ -931,8 +932,8 @@ function CuentaPage() {
                 variant="outline"
                 className="h-7 px-2.5 text-xs"
                 onClick={() => {
-                  const msg = `Hola ${claveTemporalCreada.nombre}, ya tienes acceso a Avanxapp.\n\nUsuario: ${claveTemporalCreada.identifier}\nClave temporal: ${claveTemporalCreada.password}\n\nIngresa en: ${window.location.origin}/login`
-                  window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank')
+                  const { nombre, identifier, password } = claveTemporalCreada
+                  window.open(enlaceWhatsApp({ nombre, identifier, clave: password }, window.location.origin), '_blank')
                 }}
               >
                 Enviar por WhatsApp
