@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { RecordatorioGuia } from '@/components/recordatorio-guia'
 import { Badge } from '@/components/ui/badge'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardDescription, CardTitle } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
@@ -74,6 +75,9 @@ function CuentaPage() {
   const rolActual = rolServidor ?? permisos.rol
   const [cargandoCuenta, setCargandoCuenta] = useState(isSupabaseConfigured)
   const [errorCuenta, setErrorCuenta] = useState<string | null>(null)
+  // Aparte: los errores del equipo se muestran junto al formulario, no arriba de la página.
+  const [errorEquipo, setErrorEquipo] = useState<string | null>(null)
+  const [limiteUsuarios, setLimiteUsuarios] = useState<number | null>(null)
 
   const esAdmin = rolActual === 'org_admin'
 
@@ -189,6 +193,7 @@ function CuentaPage() {
           if (data.organizacion.color_primario) setColorMarca(data.organizacion.color_primario)
           if (data.organizacion.logo_url) setLogoEmpresa(data.organizacion.logo_url)
           setMiembrosServidor(data.miembros)
+          setLimiteUsuarios(data.organizacion.limite_usuarios ?? null)
           if (data.plantillas.length > 0) {
             setPlantillas(data.plantillas)
             localStorage.setItem('avanx_empresa_plantillas', JSON.stringify(data.plantillas))
@@ -334,7 +339,7 @@ function CuentaPage() {
       return
     }
     if (!nuevoNombre.trim() || !nuevoEmail.trim()) return
-    setErrorCuenta(null)
+    setErrorEquipo(null)
 
     if (isSupabaseConfigured && orgId) {
       setInvitando(true)
@@ -356,7 +361,7 @@ function CuentaPage() {
         setNuevoNombre('')
         setNuevoEmail('')
       } catch (err) {
-        setErrorCuenta(err instanceof Error ? err.message : 'No se pudo invitar al colaborador.')
+        setErrorEquipo(err instanceof Error ? err.message : 'No se pudo invitar al colaborador.')
       } finally {
         setInvitando(false)
       }
@@ -383,12 +388,12 @@ function CuentaPage() {
       return
     }
     if (isSupabaseConfigured && orgId) {
-      setErrorCuenta(null)
+      setErrorEquipo(null)
       try {
         await eliminarMiembroEquipo(orgId, id)
         setMiembrosServidor((prev) => prev.filter((m) => m.id !== id))
       } catch (err) {
-        setErrorCuenta(err instanceof Error ? err.message : 'No se pudo eliminar al miembro.')
+        setErrorEquipo(err instanceof Error ? err.message : 'No se pudo eliminar al miembro.')
       }
       return
     }
@@ -948,6 +953,19 @@ function CuentaPage() {
               </Button>
             </div>
           </div>
+        )}
+
+        {errorEquipo && (
+          <Alert variant="danger" title={errorEquipo} className="mt-4">
+            {errorEquipo.includes('límite de usuarios') &&
+              'Para invitar a alguien más, quita a una persona del equipo o pide ampliar tu plan.'}
+          </Alert>
+        )}
+        {esAdmin && isSupabaseConfigured && limiteUsuarios !== null && (
+          <p className="mt-4 text-xs font-semibold text-gray-500">
+            {miembrosServidor.length} de {limiteUsuarios} usuarios de tu plan
+            {miembrosServidor.length >= limiteUsuarios ? ' · No quedan cupos' : ''}
+          </p>
         )}
 
         {/* Agregar Miembro - Solo visible para Administrador */}
