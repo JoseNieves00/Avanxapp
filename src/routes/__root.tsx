@@ -61,6 +61,7 @@ function RootLayout() {
     return (
       <div className="min-h-dvh bg-slate-950 text-slate-100 antialiased selection:bg-orange selection:text-white">
         <Outlet />
+        <PwaUpdatePrompt />
       </div>
     )
   }
@@ -70,6 +71,7 @@ function RootLayout() {
     return (
       <div className="min-h-dvh bg-gray-50 antialiased">
         <Outlet />
+        <PwaUpdatePrompt />
       </div>
     )
   }
