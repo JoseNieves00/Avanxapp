@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { KeyRound } from 'lucide-react'
+import { Check, Circle, KeyRound } from 'lucide-react'
 import { Logo } from '@/components/logo'
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Field, Input } from '@/components/ui/input'
+import { Field } from '@/components/ui/input'
+import { PasswordInput } from '@/components/ui/password-input'
 import { useAuthSession } from '@/lib/auth'
 import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 
@@ -26,6 +27,22 @@ function CambiarClavePage() {
       void navigate({ to: '/login', replace: true })
     }
   }, [session, sessionLoading, navigate])
+
+  const largoSuficiente = password.length >= 8
+  const coinciden = confirmation.length > 0 && password === confirmation
+  const requisitos = [
+    {
+      cumple: largoSuficiente,
+      texto:
+        largoSuficiente || !password
+          ? 'Mínimo 8 caracteres'
+          : `Mínimo 8 caracteres (faltan ${8 - password.length})`,
+    },
+    {
+      cumple: coinciden,
+      texto: coinciden || !confirmation ? 'Las dos contraseñas coinciden' : 'Las contraseñas aún no coinciden',
+    },
+  ]
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
@@ -74,15 +91,11 @@ function CambiarClavePage() {
       </p>
 
       <form className="grid gap-4" onSubmit={handleSubmit} noValidate>
-        <Field
-          label="Contraseña nueva"
-          htmlFor="new-password"
-          hint="Mínimo 8 caracteres."
-        >
-          <Input
+        <Field label="Contraseña nueva" htmlFor="new-password">
+          <PasswordInput
             id="new-password"
-            type="password"
             autoComplete="new-password"
+            aria-describedby="requisitos-clave"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             disabled={submitting}
@@ -90,19 +103,31 @@ function CambiarClavePage() {
         </Field>
 
         <Field label="Repite la contraseña" htmlFor="confirm-password">
-          <Input
+          <PasswordInput
             id="confirm-password"
-            type="password"
             autoComplete="new-password"
+            aria-describedby="requisitos-clave"
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
             disabled={submitting}
           />
         </Field>
 
+        <ul id="requisitos-clave" aria-live="polite" className="grid gap-1">
+          {requisitos.map(({ cumple, texto }, i) => (
+            <li
+              key={i}
+              className={`flex items-center gap-2 text-xs font-semibold ${cumple ? 'text-success' : 'text-gray-500'}`}
+            >
+              {cumple ? <Check className="size-4" aria-hidden="true" /> : <Circle className="size-4" aria-hidden="true" />}
+              {texto}
+            </li>
+          ))}
+        </ul>
+
         {error ? <Alert variant="danger" title={error} /> : null}
 
-        <Button type="submit" size="lg" disabled={submitting}>
+        <Button type="submit" size="lg" disabled={submitting || !largoSuficiente || !coinciden}>
           <KeyRound className="size-5" aria-hidden="true" />
           {submitting ? 'Guardando...' : 'Guardar y continuar'}
         </Button>
